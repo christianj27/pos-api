@@ -1,5 +1,5 @@
 # POS App — Functional Requirements Document (FRD)
-> MSMe Water & Gas | Spec Version 5.16 | App Version 1.2.0 | October 10, 2026
+> MSMe Water & Gas | Spec Version 5.17 | App Version 1.3.0 | December 11, 2026
 
 ---
 
@@ -7,6 +7,7 @@
 
 | Version | Date | Author | Changes |
 |---|---|---|---------|
+| 5.17 | December 11, 2026 | — | FR-CON-008–011 baru — **Kontainer Kosong tanpa penjualan & Riwayat Kontainer** dan rilis aplikasi **1.3.0**. Kurir, kasir, dan owner kini dapat mencatat kontainer kosong yang diserahkan pelanggan **tanpa penjualan** langsung dari overlay Transaksi Baru: Langkah 2 mendapat toggle **Produk / Kontainer Kosong** berisi semua produk refillable aktif (tidak lagi terbatas pada produk di keranjang) beserta saldo kontainer pelanggan saat ini; untuk produk refillable di keranjang jumlahnya mengikuti jumlah terjual sampai diubah manual. Bila keranjang kosong, Langkah 3 menjadi konfirmasi **Pengembalian Kontainer** tanpa pembayaran yang memanggil endpoint baru `POST /api/container-returns`; server mencatat per produk satu `ContainerLoans` (kuantitas negatif, tanpa transaksi) dan satu `StockMovements` `receive`/`empty` di lokasi staf, ditautkan lewat `container_loan_id` dan berbagi satu `batch_id`. Pengembalian tampil sebagai kartu di daftar transaksi (`GET /api/container-returns?date=`) dan hanya owner yang dapat membatalkannya (pembalikan batch FR-STK-017). Peringatan lunak (tidak memblokir) bila pengembalian melebihi pinjaman. **Penjualan tanpa pelanggan** kini mencatat kontainer kosong yang diterima sebagai stok kosong tanpa pinjaman kontainer. **Riwayat Kontainer** per pelanggan (saldo awal dan akhir, setiap pinjaman/pengembalian dengan staf, lokasi, dan saldo berjalan) ditambahkan ke modal Pergerakan Stok lewat `GET /api/customers/{id}/container-history`. `GET /api/customers/{id}/container-loans` dibuka untuk semua staf dan kini mengecualikan pinjaman yang dibatalkan. Perbaikan konsistensi: Riwayat stok menampilkan nama pelanggan pada pergerakan kontainer dan menambah `transaction_id`; pergerakan yang terkait transaksi tidak dapat dibatalkan dari Riwayat; pinjaman tertaut ditandai dibatalkan di dalam transaksi DB yang sama; detail transaksi menampilkan kontainer kosong yang diterima (dari pergerakan stok, bukan baris kompensasi); pembatalan transaksi membalik kontainer kosong dari pergerakannya; Pergerakan Stok per pelanggan menghitung pengembalian tanpa penjualan sebagai Dikembalikan. Aturan validasi baru VAL-CON-006–011 dan VAL-TXN-011. Frontend: toggle dan panel kontainer di `TransactionsPage`, kartu pengembalian, bagian Riwayat Kontainer di `CustomerStockMovementModal`, metode `containerLoanService.createReturn()` / `listReturns()`, `customerService.getContainerLoans()` / `getContainerHistory()`, serta mock `stockService.reverseMovement()`. Tanpa migrasi dan tanpa perubahan skema. |
 | 5.16 | October 10, 2026 | — | FR-CST-012 baru — **Penyesuaian Harga Khusus Massal** dan rilis aplikasi **1.2.0**. Owner dapat menaikkan/menurunkan harga khusus satu produk untuk banyak pelanggan sekaligus dengan **nominal tetap ±** (mis. +Rp 1.500), tanpa mengedit harga khusus pelanggan satu per satu. Dua titik masuk: (1) setelah owner menyimpan **harga dasar** yang berubah pada halaman Produk, modal penyesuaian terbuka otomatis dengan produk terkunci dan nominal terisi selisih harga (baru − lama) — owner dapat menerapkan atau melewatinya (perubahan harga dasar tetap tersimpan); (2) tombol **"Sesuaikan Harga Khusus"** (owner-only) pada halaman Pelanggan membuka modal yang sama dengan dropdown produk dan field nominal. Modal menampilkan pratinjau setiap pelanggan **aktif** yang memiliki harga khusus untuk produk tersebut (harga lama → baru) dengan checkbox (default semua tercentang); baris yang hasilnya ≤ 0 ditandai. Penerapan bersifat **atomik** (semua atau tidak sama sekali). Endpoint baru (owner-only): `GET /api/customers/pricing?product_id=` dan `POST /api/customers/pricing/bulk-adjust`. Aturan validasi baru VAL-CST-005–007. Transaksi historis tidak terpengaruh (harga di-snapshot). Frontend: komponen `BulkPricingAdjustModal`, metode `customerService.getPricingByProduct()` dan `customerService.bulkAdjustPricing()` beserta mock-nya. Tanpa migrasi dan tanpa perubahan skema. |
 | 5.15 | September 22, 2026 | — | FR-CST-011 baru — **Pergerakan Stok per pelanggan**. Setiap kartu pelanggan pada halaman Pelanggan kini memiliki tombol **"Pergerakan Stok"** yang membuka modal berisi ringkasan pergerakan stok pelanggan tersebut, mengikuti pola bagian "Pergerakan Stok" pada Dashboard (FR-DSH-012) namun ter-scope ke satu pelanggan. Modal memuat date picker **Tanggal** sebagai jangkar (default hari ini WIB, maksimal hari ini) plus pemilih periode **Harian, Mingguan, Bulanan, Tahunan, Kustom** yang memakai aturan resolusi `StockPeriodRange` yang sama (Mingguan = pekan kalender Senin–Minggu, Bulanan = bulan kalender, Tahunan = tahun kalender, Kustom = rentang Dari/Sampai inklusif; rentang yang tidak lengkap, terbalik, atau di masa depan tidak memicu permintaan dan pesannya tampil sebagai keterangan berwarna danger). Metrik per produk adalah **Terjual** (kontainer terisi yang diantar ke pelanggan; untuk produk simple seluruh kuantitas dispatch) dan **Dikembalikan** (kontainer kosong yang diserahkan pelanggan kembali) — berbeda dari "Diterima" pada FR-DSH-012 yang secara struktural selalu nol untuk satu pelanggan pada produk refillable. Kepemilikan pergerakan ditentukan lewat `StockMovement.TransactionId` menuju `Transaction.CustomerId` karena `StockMovement` tidak memiliki kolom pelanggan, sehingga hanya dispatch, kembalian kontainer, dan baris pembalikannya yang dihitung; pergerakan tanpa transaksi (mis. penerimaan dari vendor) dan pinjaman kontainer manual (`adjustment`) tidak termasuk. Pergerakan yang dibatalkan (`is_reversed` atau `is_reversal`) dikecualikan dan produk tanpa aktivitas dihilangkan. Setiap baris produk dapat diketuk untuk membuka rincian per staf (Terjual dan Dikembalikan) secara akordeon di dalam modal yang sama, bukan modal bertingkat. Endpoint baru `GET /api/customers/{id}/stock-summary` menerima `period`, `date`, `start_date`, `end_date` dan mengembalikan `{ customer_id, customer_name, period, start_date, end_date, items[] }` dengan `items[]` berisi `{ product_id, product_name, product_unit, product_category, total_sold, total_returned, staff[] }`, diurutkan berdasarkan nama produk (baris staf: Terjual menurun lalu nama), `400` untuk rentang tidak valid, dan `404` bila pelanggan tidak ditemukan. Tersedia untuk **semua peran** dan **tanpa polling**. Frontend: modal baru `CustomerStockMovementModal` beserta `CustomerStockMovementModal.module.scss`, tipe `CustomerStockProductItem`, `CustomerStockStaffItem`, dan `CustomerStockSummaryResponse` pada `types/index.ts`, metode `customerService.getStockSummary()` beserta mock-nya, kolom mock-only `customerId` pada tipe `StockMovement`, seed `mockDb.stockMovements` baru agar setiap preset terisi, serta kelas SCSS `.stockBtn` pada `CustomersPage.module.scss`. Tanpa migrasi, tanpa perubahan skema, tanpa aturan validasi baru, dan tanpa bump App Version. |
 | 5.14 | September 21, 2026 | — | FR-STL — **Settlement Harian (Tutup Kas)** dan rilis aplikasi **1.1.0**. Setiap kurir/kasir wajib menutup setiap hari kerja (WIB) yang memiliki aktivitas sebelum boleh mencatat pekerjaan baru, dan owner wajib menyetujui penutupan tersebut. Tabel baru: `DailySettlements` (unik per pengguna + tanggal kerja, status `open`/`submitted`/`rejected`/`approved`, angka snapshot saat diajukan), `DailySettlementMethodLines`, `DailySettlementStockLines`, `CashAdjustments`, `AuditLogs`, serta kolom `Payments.created_by`; migrasi EF `AddDailySettlement`. Dua gerbang: **Gerbang A** (ketertundaan) memblokir transaksi baru, penugasan baru, dan pergerakan stok bagi kurir/kasir yang masih memiliki hari sebelumnya belum disetujui — owner dikecualikan, dan jalur perbaikan (edit transaksi, pencatatan pembayaran atas transaksi yang harinya belum disetujui, serta pengajuan settlement) tetap diizinkan; **Gerbang B** (imutabilitas) membekukan seluruh data pada hari yang sudah disetujui dan hanya owner dapat membukanya kembali dengan alasan wajib. Selisih kas wajib nol untuk mengajukan; bila uang memang kurang atau lebih, owner mencatat koreksi **Selisih Kas** bertanda yang tampil di Arus Kas sebagai kategori `cash_variance`. Endpoint baru: `GET /api/settlements/status`, `GET /api/settlements/preview`, `GET /api/settlements`, `GET /api/settlements/{id}`, `POST /api/settlements/submit`, `POST /api/settlements/{id}/approve`, `POST /api/settlements/{id}/reject`, `POST /api/settlements/{id}/reopen`, `POST /api/settlements/adjustments`, serta `PUT /api/transactions/{id}` untuk perbaikan transaksi dengan alasan wajib dan jejak audit; `POST /api/transactions/{id}/payments` berubah dari owner-only menjadi berbasis kepemilikan sehingga kurir/kasir dapat mencatat pembayaran pada transaksinya sendiri (FR-PAY-002 dan matriks izin §14 diperbarui). Kelas baru `DayTotalsCalculator` (satu sumber angka harian) dan `SettlementGuard` (kedua gerbang, resolve peran sendiri). `CashFlowService` kini menghitung kas penjualan dari tabel `Payments` berdasarkan `paid_at` dan `created_by`, sehingga cicilan yang dicatat belakangan tidak lagi menulis ulang hari lama. Konfigurasi baru `Settlement:EnforcementStartDate` agar aktivasi fitur tidak memblokir pengguna karena riwayat lamanya. Frontend: halaman baru `/settlement` (**Tutup Kas Harian**) untuk semua peran berisi ringkasan harian, input kas fisik, rekonsiliasi stok/kontainer kendaraan, riwayat, serta aksi setujui/tolak/buka kembali/selisih kas bagi owner; modal baru `EditTransactionModal`; tombol **Tutup Kas** pada header halaman Transaksi khusus kurir dan kasir karena halaman `/lainnya` hanya untuk owner (FR-STL-012); banner pemblokiran dan penonaktifan tab tulis pada halaman Stok; kartu **Tutup Kas** pada hub Lainnya; `settlementService.ts` beserta mock-nya. Requirement baru FR-STL-001–FR-STL-012 dan VAL-STL-001–VAL-STL-007 dengan section baru §21; §10.4, §11.2, dan §14 diperbarui. Dokumen manual test baru `SETTLEMENT_TEST_PLAN.md`. Tampilan detail owner (FR-STL-013) termasuk dalam changeset yang sama: modal dari `GET /api/settlements/{id}` berisi rincian per metode pembayaran, rekonsiliasi stok kendaraan, jejak audit, catatan, serta aksi setujui, tolak, buka kembali, dan selisih kas. |
@@ -115,6 +116,7 @@ Build identity is tracked separately from the App Version. CI builds append the 
 
 | App Version | Spec Version | Date | Scope |
 |---|---|---|---|
+| 1.3.0 | 5.17 | December 11, 2026 | Empty containers without a sale & container history (FR-CON-008–011) — kurir/kasir record container returns from the transaction overlay, anonymous sales record empty stock, per-customer container history |
 | 1.2.0 | 5.16 | October 10, 2026 | Bulk custom pricing adjustment (FR-CST-012) — apply a fixed ± amount to every selected customer's custom price for one product |
 | 1.1.0 | 5.14 | September 21, 2026 | Daily Settlement / Tutup Kas (FR-STL-001–012) — per-user daily close with owner approval, two gates, Selisih Kas, payment attribution |
 | 1.0.0 | 5.12 | September 16, 2026 | Phase 1 feature-complete — app version declared and surfaced in the UI, `/api/health`, and the docs |
@@ -485,7 +487,7 @@ Every customer card gains a **"Pergerakan Stok"** action that opens a read-only 
 - **Access:** all roles (the Customers page is all-roles); the endpoint is available to any authenticated staff member.
 - **Anchor date picker (inside the modal):** a **Tanggal** input (`<input type="date">`, default = today WIB, `max` = today) anchors the Harian / Mingguan / Bulanan / Tahunan presets. The Customers page itself gains **no** date filter, and the modal's dates never affect the customer list.
 - **Period control (inside the modal):** pill tabs **Harian, Mingguan, Bulanan, Tahunan, Kustom** exposed through `aria-pressed`, resolved with the same rules and messages as FR-DSH-012. Selecting **Kustom** pre-fills both inputs from the range currently in effect; the **Dari**/**Sampai** inputs are capped at today. The resolved range is always rendered as a caption under the tabs (`18 Sep 2026`, `14 – 20 Sep 2026`, `September 2026`, `2026`); an incomplete, inverted or future-dated custom range issues **no request** and replaces the caption with its validation message.
-- **Ownership of movements:** `StockMovement` has no customer column, so a movement belongs to the customer through `StockMovement.TransactionId` → `Transaction.CustomerId`. Only movements whose transaction belongs to this customer are counted. Movements with no transaction (e.g. vendor receives) and standalone container loans (`movement_type = 'adjustment'`, linked via `ContainerLoan`) are **not** part of this summary — a deliberate difference from the container-loan ledger of FR-CON.
+- **Ownership of movements:** `StockMovement` has no customer column, so a movement belongs to the customer through `StockMovement.TransactionId` → `Transaction.CustomerId`, or — for a movement without a transaction — through `StockMovement.ContainerLoanId` → `ContainerLoan.CustomerId` (FR-CON-011). This makes the empties of a return without a sale (FR-CON-008, `receive`/`empty`) count as **Dikembalikan**. Movements with neither link (e.g. vendor receives) are **not** part of this summary, and owner manual container loans (`movement_type = 'adjustment'`, FR-CON-006) are attributed but never counted as Terjual or Dikembalikan — a deliberate difference from the container-loan ledger of FR-CON (see FR-CON-010 for the full ledger).
 - **Metrics per product:**
   - **Terjual:** `dispatch` movements — refillable products count `container_status = 'filled'` only; simple products count every dispatch quantity.
   - **Dikembalikan:** inbound **empty**-container movements (`movement_type = 'receive'` and `container_status = 'empty'`), i.e. the empties the customer handed back. This replaces FR-DSH-012's "Diterima", which is structurally `0` for a single customer on refillable products.
@@ -525,7 +527,7 @@ The Owner can shift the custom price of **one product** for many customers at on
 ### 8.4 UI Behavior
 
 - **List page:** Search input (`"Cari nama atau nomor HP..."`) di atas daftar — memfilter berdasarkan nama (case-insensitive) atau nomor telepon (lihat FR-CST-009); hanya pelanggan **aktif** yang dimuat (FR-CST-010), sehingga tidak ada badge status dan tidak ada kartu yang diredupkan; Table — Nama, Telepon, Alamat, Aksi (Edit, Pergerakan Stok, Harga Khusus, Hapus)
-- **Pergerakan Stok modal (FR-CST-011, all roles):** tombol **"Pergerakan Stok"** pada setiap kartu pelanggan membuka modal `"Pergerakan Stok — {nama}"` (ukuran `lg`) berisi date picker **Tanggal** (default hari ini WIB), pill **Harian / Mingguan / Bulanan / Tahunan / Kustom**, keterangan rentang terpilih (atau pesan validasi berwarna danger selama rentang kustom belum valid), dan daftar produk. Setiap baris menampilkan nama + satuan (kiri) serta chip merah **"Terjual N"** dan chip hijau **"Dikembalikan N"** (kanan; sebuah chip hanya dirender bila nilainya > 0), dengan chevron yang berotasi 90° saat dibuka. Baris dapat diketuk — atau diaktifkan dengan Enter/Space — untuk membuka rincian per staf secara akordeon di dalam modal yang sama. Modal ditutup lewat tombol **Tutup**, tombol ✕, klik overlay, atau Esc.
+- **Pergerakan Stok modal (FR-CST-011, all roles):** tombol **"Pergerakan Stok"** pada setiap kartu pelanggan membuka modal `"Pergerakan Stok — {nama}"` (ukuran `lg`) berisi date picker **Tanggal** (default hari ini WIB), pill **Harian / Mingguan / Bulanan / Tahunan / Kustom**, keterangan rentang terpilih (atau pesan validasi berwarna danger selama rentang kustom belum valid), dan daftar produk. Setiap baris menampilkan nama + satuan (kiri) serta chip merah **"Terjual N"** dan chip hijau **"Dikembalikan N"** (kanan; sebuah chip hanya dirender bila nilainya > 0), dengan chevron yang berotasi 90° saat dibuka. Baris dapat diketuk — atau diaktifkan dengan Enter/Space — untuk membuka rincian per staf secara akordeon di dalam modal yang sama. Di bawah daftar produk terdapat bagian **"Riwayat Kontainer"** (FR-CON-010) untuk periode yang sama. Modal ditutup lewat tombol **Tutup**, tombol ✕, klik overlay, atau Esc.
 - **Pricing page:** Sub-page — satu baris per produk aktif dengan input harga khusus opsional
 - **Penyesuaian Harga Khusus Massal (FR-CST-012, owner only):** tombol **"Sesuaikan Harga Khusus"** di atas daftar membuka modal `"Sesuaikan Harga Khusus"` (ukuran `lg`) berisi dropdown produk, toggle **+ Naikkan / − Turunkan**, input nominal (Rp), dan daftar pratinjau pelanggan berharga khusus dengan checkbox (harga lama → baru; baris ≤ 0 ditandai merah). Modal yang sama terbuka otomatis dari halaman Produk setelah harga dasar berubah, dengan produk terkunci dan nominal terisi selisih harga; tombol batal berlabel **"Lewati"**.
 - **Hapus:** Dialog — `"Hapus [nama]? Pelanggan ini akan dihapus dari daftar dan formulir transaksi."` Bila pelanggan masih memiliki hutang (`outstanding_debt > 0`), dialog menambahkan peringatan: `"⚠ Pelanggan ini masih memiliki hutang Rp X. Menghapus pelanggan tidak menghapus hutangnya."` Penghapusan tetap diizinkan.
@@ -606,7 +608,7 @@ Owner records a defective item. `note` is mandatory — must describe the defect
 Frontend: the Status Kontainer dropdown in the Defek tab shows only "Terisi" when a refillable product is selected; the field is hidden entirely for simple products. Selecting a new product resets the container status. A negative-stock hard block applies (see FR-STK-009): if `quantity_filled` (refillable) or `quantity_total` (simple) at the selected location would go below zero, the defect is blocked with a dismiss-only dialog.
 
 **FR-STK-008 — Stock movement history**
-Paginated list showing: date/time, product, movement type, container status, quantity, from/to location, note, recorded by.
+Paginated list showing: date/time, product, movement type, container status, quantity, from/to location, note, recorded by. When a movement is linked to a customer's transaction or to a container loan, the customer's name replaces the empty side of the route — e.g. `"Truk Andi → Toko Bu Ani"` for a sale and `"Toko Bu Ani → Truk Andi"` for empty containers received (FR-CON-011).
 
 **FR-STK-009 — Negative stock hard block**
 On stock-out operations (dispatch, transfer-out, defect): if the requested quantity would result in stock going below zero, the operation is **blocked**. A dialog is shown listing the affected products with their available and requested quantities. The dialog provides only a dismiss button — the user must revise the quantities before the operation can proceed. Negative stock is not permitted under any circumstance. Operations covered: Transfer tab (FR-STK-015), vendor exchange empty-out, production empty-out, defect/FR-STK-007 (checks `quantity_filled` for refillable, `quantity_total` for simple), transaction stock deduction (FR-TXN-021), container loans outbound (FR-CON-006).
@@ -660,6 +662,7 @@ Owner can cancel any stock movement (except `dispatch`) from the **Riwayat** tab
 
 **Trigger:** "Batalkan" button visible on each movement row in the Riwayat tab. Visible to owner only. Hidden when:
 - `movement_type = 'dispatch'` (sale movements cannot be reversed here; use transaction cancellation)
+- `transaction_id` is set (any movement written by a transaction, including empty containers received during a sale; use transaction cancellation). The API rejects these with `"Pergerakan ini bagian dari transaksi. Batalkan transaksinya."`
 - `is_reversed = true` (already cancelled)
 - `is_reversal = true` (is itself a correction movement)
 
@@ -669,7 +672,7 @@ Owner can cancel any stock movement (except `dispatch`) from the **Riwayat** tab
 1. Load all `StockMovement` records sharing the same `batch_id` as the target movement.
 2. For each original: create compensating movement with `from_location_id` <-> `to_location_id` swapped; set `is_reversal = true` on new; set `is_reversed = true` on original.
 3. All changes committed in a single transaction.
-4. If any movements in the batch have a `container_loan_id`, the linked `ContainerLoan` records are marked `is_reversed = true` and are excluded from future container loan queries (same pattern as stock movement reversal).
+4. If any movements in the batch have a `container_loan_id`, the linked `ContainerLoan` records are marked `is_reversed = true` — inside the same DB transaction as steps 2–3 — and are excluded from future container loan queries (same pattern as stock movement reversal). This is how an Owner cancels a return without a sale (FR-CON-008).
 
 **UI feedback:**
 - Reversed rows: strikethrough product name, reduced opacity, orange **"Dibatalkan"** badge.
@@ -745,7 +748,9 @@ Owner can create manual stock adjustments (one or more products in a single oper
 - As a Kasir/Owner, I want to create a sale without selecting a customer for anonymous walk-in purchases.
 - As any staff, I want to record partial payment and leave the remainder as customer debt.
 - As any staff, I want to optionally collect an old customer debt payment at the same time as a new transaction.
-- As any staff, I want to record empty containers returned by the customer at the time of delivery.
+- As any staff, I want to record empty containers returned by the customer at the time of delivery, for any refillable product — not only the products in this sale.
+- As a Kurir/Kasir, I want to record empty containers a customer hands back without buying anything, from the same transaction overlay (FR-CON-008).
+- As a Kasir/Owner, I want the empty container a walk-in hands over in an anonymous exchange to be added to empty stock.
 - As an Owner, I want to see all transactions from all staff.
 - As an Owner, I want to cancel any transaction, knowing stock will be automatically reversed.
 
@@ -759,14 +764,16 @@ All transaction types use the same 3-step flow:
    - Kasir / Owner: customer selection is **optional** — a "Lewati (Tanpa Pelanggan)" button allows skipping for anonymous walk-in sales
    - Searchable list by name and phone number; outstanding debt shown on each customer row
 
-2. **Langkah 2 — Pilih Produk:**
+2. **Langkah 2 — Pilih Produk & Kontainer Kosong:**
    - Tipe Transaksi and Lokasi Stok are **locked and auto-filled** based on the user's role:
      - Kasir: `type = counter`, `location = warehouse` (read-only, cannot be changed)
      - Kurir: `type = delivery`, `location = their assigned vehicle` (read-only, cannot be changed)
      - Owner: can select `counter` or `delivery`; location selected via dropdown
-   - Products listed with inline quantity control: − button, direct keyboard-editable number input, + button
-   - Running total shown at bottom
-   - Warning banner if refillable products are added without a customer: `"Produk refillable dipilih tanpa pelanggan — pinjaman kontainer tidak akan dicatat."`
+   - A toggle at the top switches between **Produk** and **Kontainer Kosong (n)**, where `n` is the total number of empty containers entered. It is shown whenever a customer is selected or the sale is anonymous ("Lewati").
+   - **Produk:** products listed with inline quantity control: − button, direct keyboard-editable number input, + button. Running total shown at bottom.
+   - **Kontainer Kosong:** every active refillable product with the same −/input/+ control, independent of the cart (FR-CON-002). With a customer, each row shows the customer's current container balance and a soft over-return warning (FR-CON-009).
+   - Warning banner if refillable products are added without a customer: `"Tanpa pelanggan — pinjaman kontainer tidak dicatat; kontainer kosong yang diterima tetap masuk stok kosong."`
+   - Footer button: cart has items → `"Lanjut ke Konfirmasi"`; cart empty, a customer selected, empty containers entered, and not fulfilling an assignment → `"Lanjut: Pengembalian Kontainer"`, which continues to the return-only confirmation of FR-CON-008 (no transaction is created); otherwise disabled.
 
 3. **Langkah 3 — Tinjau & Kirim:**
    - Order summary card; shows "Tanpa Pelanggan" if no customer selected
@@ -774,7 +781,7 @@ All transaction types use the same 3-step flow:
    - Payment method selector (default: Tunai)
    - Jumlah Dibayar input (default: transaction total, editable downward to 0)
    - If customer has outstanding debt: optional **"Bayar Hutang Lama (Rp)"** field — when filled, creates a separate `DebtPayments` record on submit alongside the transaction
-   - If any refillable product in cart AND customer selected: **"Kembalian Kontainer (opsional)"** section — one input per refillable product: "Jumlah kontainer kosong dikembalikan — [ProductName]"
+   - If empty containers were entered in Langkah 2: a read-only **"Kontainer Kosong Diterima"** block lists them per product (changed by going back to Langkah 2), followed by the soft over-return warning of FR-CON-009 when it applies
    - Sisa utang shown automatically below Jumlah Dibayar
    - Notes textarea (optional)
    - "Kirim Transaksi" bottom-anchored
@@ -785,7 +792,7 @@ On submit, the system shall:
 - Create `StockMovements` records with `movement_type = 'dispatch'` for each item (deducts `quantity_filled` from source location for refillable; deducts `quantity_total` for simple)
 - Create a `Payments` record with `paid_amount` (if > 0)
 - For `refillable` products, if customer selected: create `ContainerLoans` records (positive quantity = containers lent to customer)
-- For container returns entered in Step 3: create `ContainerLoans` records (negative quantity); create `StockMovements` records (`movement_type = 'receive'`, `container_status = 'empty'`, at source location)
+- For empty containers entered in Langkah 2 (`container_returns`, any active refillable product): create `StockMovements` records (`movement_type = 'receive'`, `container_status = 'empty'`, at source location) and, if a customer is selected, `ContainerLoans` records (negative quantity). Without a customer only the stock movement is created (FR-TXN-012).
 - If `debt_payment_amount > 0`: create a `DebtPayments` record for the customer
 
 **FR-TXN-002 — Transaction types and stock source**
@@ -815,11 +822,13 @@ Owner sees all transactions, filtered by the selected date (see FR-TXN-015). Lis
 **FR-TXN-008 — Transaction detail**
 Shows: customer info (or "Tanpa Pelanggan"), staff name, transaction type, all items (product, qty, unit price, subtotal), total, paid amount, debt amount, payment method, status, notes, container returns recorded.
 
+Container returns are derived from the transaction's original `receive`/`empty` stock movements (correction rows with `is_reversal = true` excluded), so anonymous returns are included and a cancelled transaction never shows its compensating loan rows as returns. Both the Transactions page and the Dashboard load the detail through `GET /api/transactions/{id}` and render a **"Kontainer Kosong Diterima"** section (product × quantity) when the list is not empty.
+
 **FR-TXN-009 — Cancel transaction**
 Only Owner can cancel a transaction. On cancellation:
 - System creates compensating `StockMovements` records (`movement_type = 'receive'`, back to the original source location) for each item — restoring stock to source location
 - System creates compensating `ContainerLoans` records (negative quantity) to reverse any loans recorded at creation
-- Container returns recorded at creation are also reversed (positive ContainerLoans, negative StockMovements for empty returns)
+- Container returns recorded at creation are also reversed: a compensating positive `ContainerLoans` record per return loan, and a compensating `dispatch`/`empty` StockMovement (`is_reversal = true`) for each original return **movement** — so anonymous returns, which have no loan, are reversed too. A return movement that was already reversed is skipped.
 - `status` is set to `'cancelled'`
 
 **FR-TXN-010 — No edit transaction**
@@ -828,20 +837,21 @@ Transactions cannot be edited after creation. To correct a mistake, cancel the t
 **FR-TXN-011 — Refillable product stock handling**
 Selling a refillable product creates a `dispatch` StockMovement (`quantity_filled -= qty` at source location) and, if a customer is selected, a `ContainerLoans` record (positive qty = containers lent).
 
-Container return recorded in Step 3 (per refillable item):
+Container return recorded in Langkah 2 (any active refillable product, independent of the cart):
 - Creates a `receive` StockMovement: `container_status = 'empty'`, `quantity_empty += returned_qty` at source location
 - Creates a `ContainerLoans` record (negative qty) if customer is selected
 
 **FR-TXN-012 — Anonymous sale (no customer)**
 Kasir and Owner may create a transaction without selecting a customer (`customer_id = null`). In this case:
 - No `ContainerLoans` records are created (no customer to track against)
+- Empty containers the walk-in hands over are still recorded: the **Kontainer Kosong** toggle defaults to the refillable quantity sold (an exchange) and each entry creates a `receive`/`empty` StockMovement at the location, so empty stock stays correct. Returning empties **without** a sale always requires a customer (FR-CON-008).
 - A warning banner is shown in Step 2 if refillable products are in the cart
 
 **FR-TXN-013 — Status model**
 All transactions are created with `status = 'completed'`. There is no `pending` state. A transaction's status can only change to `'cancelled'` via the cancel action (FR-TXN-009).
 
 **FR-TXN-014 — Minimum items**
-A transaction must have at least one item. Submit button disabled until one product is added.
+A transaction must have at least one item. When the cart is empty but empty containers are entered for a selected customer, Langkah 2 continues to the return-only flow of FR-CON-008, which creates no transaction. Otherwise the button stays disabled until one product is added.
 
 **FR-TXN-015 — Date filter for transaction list and assignment list**
 The transaction list and assignment list share a single date filter. `GET /api/transactions` accepts an optional `date` query param (YYYY-MM-DD, interpreted in WIB timezone). When provided, only transactions whose `created_at` falls on that date in WIB are returned. When omitted, the API defaults to today WIB. `GET /api/assignments` accepts the same optional `date` query param; when provided, only assignments whose `created_at` falls on that date in WIB are returned. The frontend uses a single `selectedDate` state defaulting to today WIB; the date filter row is always visible above the status tabs regardless of the active tab.
@@ -892,16 +902,18 @@ Before submitting in Langkah 3, the frontend checks each cart item's quantity ag
 | VAL-TXN-006 | `paid_amount` | Required, 0 ≤ paid_amount ≤ total_amount | `"Jumlah bayar tidak boleh melebihi total transaksi."` |
 | VAL-TXN-007 | `notes` | Optional, max 500 chars | `"Catatan tidak boleh lebih dari 500 karakter."` |
 | VAL-TXN-008 | `transaction_type` | Must be valid per role: kurir → `delivery` only; kasir → `counter` only | `"Tipe transaksi tidak valid untuk peran Anda."` |
-| VAL-TXN-009 | `container_returns[].quantity` | Non-negative integer | `"Jumlah kembalian kontainer tidak boleh negatif."` |
+| VAL-TXN-009 | `container_returns[].quantity` | Non-negative integer; entries of 0 are ignored | `"Jumlah kembalian kontainer tidak boleh negatif."` |
 | VAL-TXN-010 | `debt_payment_amount` | Optional, non-negative; only applicable if customer has outstanding debt | `"Jumlah pembayaran hutang tidak valid."` |
+| VAL-TXN-011 | `container_returns[].product_id` | Active `refillable` product (need not be in `items`) | `"Kontainer kosong hanya berlaku untuk produk refillable yang aktif."` |
 
 ### 10.4 UI Behavior
 
 - **Transaction form (all roles — mobile-first):**
   - Step indicators at top (1 → 2 → 3)
   - Langkah 1: Full-screen searchable customer list (min 44px row height); debt indicator on each customer row; "Lewati (Tanpa Pelanggan)" button at footer for Kasir/Owner only
-  - Langkah 2: Tipe Transaksi and Lokasi Stok shown as read-only labels for Kasir/Kurir; Owner sees dropdowns (counter/delivery only); active product list with −/input/+ quantity control (input is directly editable via keyboard for large quantities); running total at bottom; yellow refillable warning banner shown if no customer; tombol "Lanjut" bottom-anchored
-  - Langkah 3: Summary card (shows "Tanpa Pelanggan" if no customer), payment method selector (3 large buttons, default = **Tunai/Cash**), red debt box if customer has outstanding debt, Jumlah Dibayar input (default = total, editable), optional "Bayar Hutang Lama" input (visible only if customer has debt), "Kembalian Kontainer" section (per refillable product in cart, visible only if customer selected), sisa utang shown automatically, notes textarea, "Kirim Transaksi" button bottom-anchored
+  - Langkah 2: Tipe Transaksi and Lokasi Stok shown as read-only labels for Kasir/Kurir; Owner sees dropdowns (counter/delivery only); toggle **Produk / Kontainer Kosong (n)**; active product list with −/input/+ quantity control (input is directly editable via keyboard for large quantities); Kontainer Kosong panel per FR-CON-002/009; running total at bottom (replaced by `"Kontainer Kosong: N unit"` when only containers are entered); yellow refillable warning banner shown if no customer; tombol "Lanjut" bottom-anchored with the labels of FR-TXN-001
+  - Langkah 3 (with a sale): Summary card (shows "Tanpa Pelanggan" if no customer), read-only "Kontainer Kosong Diterima" block when containers were entered, payment method selector (3 large buttons, default = **Tunai/Cash**), red debt box if customer has outstanding debt, Jumlah Dibayar input (default = total, editable), optional "Bayar Hutang Lama" input (visible only if customer has debt), sisa utang shown automatically, notes textarea, "Kirim Transaksi" button bottom-anchored
+  - Langkah 3 (containers only, FR-CON-008): title `"Pengembalian — {pelanggan}"`; summary card (Pelanggan, Lokasi, product × quantity with the balance after the return), soft over-return warning, notes textarea, "Simpan Pengembalian" button bottom-anchored; no payment section
 
 - **Transaction list:**
   - Date filter above status tabs: `<input type="date">` defaulting to today WIB + conditional "Hari Ini" shortcut button (hidden when already on today); always visible for all tabs. On transaction tabs calls `GET /api/transactions?date=YYYY-MM-DD`; on Penugasan tab calls `GET /api/assignments?date=YYYY-MM-DD` (see FR-TXN-015).
@@ -909,6 +921,7 @@ Before submitting in Langkah 3, the frontend checks each cart item's quantity ag
   - Owner: additional filter by transaction type (hidden on Penugasan tab)
   - Status badges: Selesai (hijau), Dibatalkan (abu-abu), Menunggu (kuning for assignments)
   - Debt indicator: show "Ada utang: Rp X" in red on rows with outstanding debt
+  - **Pengembalian Kontainer cards (FR-CON-008):** returns without a sale on the selected date (`GET /api/container-returns?date=`) are merged into the list, newest first, as cards with a **"Kontainer Kosong"** badge, a status badge (Selesai, or Dibatalkan once reversed), customer, location, items (`2× Gas LPG 3 kg`), note, and — for the Owner — the staff name. They appear under Semua / Selesai / Dibatalkan by status and are hidden while the Owner's type filter is not "Semua Tipe". The **"Batalkan"** action on these cards is Owner-only.
   - "Batalkan" button visible for any non-cancelled transaction (own for kurir/kasir; any for owner)
   - "Buat Penugasan" button in header (Owner/Kasir only)
   - "Ubah" button on any non-cancelled transaction created by the signed-in user, or on any transaction for the Owner; opens the edit form with a mandatory reason (FR-STL-008). Setelah tanggalnya disetujui, tombolnya tetap tampil tetapi API menolaknya (Gerbang B, FR-STL-002).
@@ -921,7 +934,7 @@ Before submitting in Langkah 3, the frontend checks each cart item's quantity ag
 - **QRIS note:** Inline info banner when `method = 'qris'` — `"Integrasi QRIS otomatis hadir di Fase 2. Konfirmasi pembayaran secara manual."`
 
 - **Empty state:** `"Belum ada transaksi."` (kurir/kasir) / `"Belum ada transaksi tercatat."` (owner)
-- **Notifikasi Toast:** Buat transaksi → `"Transaksi berhasil dibuat."` · Batalkan transaksi → `"Transaksi berhasil dibatalkan."` · Tambah pembayaran → `"Pembayaran berhasil dicatat."` · Buat penugasan → `"Penugasan berhasil dibuat."` · Batalkan penugasan → `"Penugasan berhasil dibatalkan."` · Selesaikan penugasan → `"Penugasan berhasil diselesaikan."` · Gagal → `"Terjadi kesalahan. Silakan coba lagi."`
+- **Notifikasi Toast:** Buat transaksi → `"Transaksi berhasil dibuat."` · Batalkan transaksi → `"Transaksi berhasil dibatalkan."` · Tambah pembayaran → `"Pembayaran berhasil dicatat."` · Buat penugasan → `"Penugasan berhasil dibuat."` · Batalkan penugasan → `"Penugasan berhasil dibatalkan."` · Selesaikan penugasan → `"Penugasan berhasil diselesaikan."` · Simpan pengembalian kontainer → `"Pengembalian kontainer berhasil dicatat."` · Batalkan pengembalian kontainer → `"Pengembalian kontainer berhasil dibatalkan."` · Gagal → `"Terjadi kesalahan. Silakan coba lagi."`
 
 ---
 
@@ -988,7 +1001,7 @@ Computed: `SUM(Transactions.debt_amount WHERE customer) - SUM(DebtPayments.amoun
 
 ## 12. Module: Container Loans (FR-CON)
 
-**Accessible by:** Owner (full); Kurir/Kasir (record returns during transaction — see FR-TXN-001)
+**Accessible by:** Owner (full); Kurir/Kasir (record returns during a transaction or without a sale from the transaction overlay, and view a customer's container balance and history — see FR-TXN-001, FR-CON-008–010)
 
 ### 12.0 Konsep: Semantik Kuantitas
 
@@ -1025,6 +1038,9 @@ Kurir antar 20 galon Aqua terisi, Pak Joko kembalikan 10 galon kosong.
 - As an Owner, I want to see which customers have returned more empties than filled deliveries (net < 0) so I know how many filled containers I owe them on the next visit.
 - As an Owner, I want to manually record a standalone container return when a customer brings empties back outside of a delivery transaction.
 - As an Owner, I want to search the container balance list by customer name so I can quickly find a specific customer's containers.
+- As a Kurir/Kasir, I want to record empty containers a customer returns without buying anything, from the same Transaksi Baru overlay I already use.
+- As a Kurir/Kasir, I want to see how many containers the customer currently holds while I enter returns, and be warned (not blocked) when they return more than they borrowed.
+- As any staff, I want to see a customer's container history — every loan and return with its date, staff, location and running balance.
 
 ### 12.2 Functional Requirements
 
@@ -1032,10 +1048,10 @@ Kurir antar 20 galon Aqua terisi, Pak Joko kembalikan 10 galon kosong.
 Handled by FR-TXN-001: for each `refillable` product sold in a transaction that has a named customer, a `ContainerLoans` record with **positive** `quantity` (= qty sold) is created automatically, and a `dispatch` `StockMovements` record is created to track the filled stock leaving the source location. This establishes the baseline of how many filled containers left our possession; subsequent return records (negative quantities) reduce this baseline to arrive at the net outstanding balance.
 
 **FR-CON-002 — Container return during transaction**
-On Langkah 3 of the transaction form, when a customer is selected and refillable products are in the cart, staff can optionally record empty containers being returned in the same visit. The input has **no maximum constraint** — customers may return more empties than the current delivery (e.g. returning containers from a previous visit). For each return entry a `ContainerLoans` record with **negative** `quantity` (= qty returned) is created, and a `receive` `StockMovements` record (`container_status = 'empty'`) at the source location is created, both linked to the transaction.
+On **Langkah 2** of the transaction form (toggle **Kontainer Kosong**), staff can optionally record empty containers received in the same visit for **any active refillable product**, independent of what is in the cart. For a refillable product in the cart the quantity follows the quantity sold (one empty per filled container — the usual exchange) until the user edits that row; editing it keeps the typed value. The input has **no maximum constraint** — customers may return more empties than the current delivery (e.g. returning containers from a previous visit). For each return entry a `receive` `StockMovements` record (`container_status = 'empty'`) at the source location is created and, when a customer is selected, a `ContainerLoans` record with **negative** `quantity` (= qty returned); both are linked to the transaction. Without a customer (anonymous sale, FR-TXN-012) only the stock movement is created.
 
 **FR-CON-003 — Standalone container return**
-Owner can manually record a container return outside any transaction via the Kontainer tab in StockPage (calls `POST /api/container-loans` with negative quantity). Used when a customer drops off empties without making a purchase.
+When a customer drops off empties without making a purchase, any staff role records it from the transaction overlay (FR-CON-008). The Owner's **+ Kontainer Manual** form on the Stock page Kontainer tab (FR-CON-006, `POST /api/container-loans/bulk`) remains available for manual corrections in either direction and either container status.
 
 **FR-CON-004 — Outstanding net per customer**
 Computed: `SUM(ContainerLoans.quantity WHERE customer AND product)`. The result can be positive, zero, or negative (see §12.0). Shown on the Kontainer tab and on the customer detail page.
@@ -1094,6 +1110,54 @@ The **Kontainer** tab in `StockPage` (owner only) provides a search input above 
 
 ---
 
+**FR-CON-008 — Pengembalian Kontainer Kosong tanpa Penjualan**
+
+Kurir, kasir, dan owner dapat mencatat kontainer kosong yang diserahkan pelanggan **tanpa membeli apa pun**, melalui overlay **Transaksi Baru** yang sama (FR-TXN-001).
+
+- **Alur:** Langkah 1 pilih pelanggan (wajib — pengembalian tanpa penjualan selalu memerlukan pelanggan) → Langkah 2 buka toggle **Kontainer Kosong**, isi jumlah per produk, biarkan keranjang kosong → tombol **"Lanjut: Pengembalian Kontainer"** → Langkah 3 **"Pengembalian — {pelanggan}"**: ringkasan pelanggan, lokasi, produk × jumlah beserta saldo setelah pengembalian, peringatan lunak FR-CON-009, Catatan (opsional), tombol **"Simpan Pengembalian"**. Tidak ada bagian pembayaran.
+- **Lokasi:** sama dengan transaksi — kurir → kendaraan yang ditugaskan kepadanya, kasir → gudang, owner → lokasi pilihan pada Langkah 2.
+- **Tidak berlaku** saat memproses penugasan (FR-TXN-018); penugasan tetap memerlukan item.
+- **Penyimpanan (atomik):** per produk satu `ContainerLoans` (`quantity = −N`, `transaction_id = null`, `created_by` = staf, `note`) dan satu `StockMovements` (`movement_type = 'receive'`, `container_status = 'empty'`, `to_location_id` = lokasi, `container_loan_id` = pinjaman tersebut). Seluruh baris dari satu pengiriman berbagi satu `batch_id`. Tidak ada `Transactions` maupun `Payments`, sehingga omzet, jumlah transaksi, rincian metode pembayaran, dan arus kas tidak terpengaruh.
+- **Pengenal:** pengembalian tanpa penjualan = pergerakan `receive` + `empty` dengan `container_loan_id` terisi dan `transaction_id` kosong. Form manual owner (FR-CON-006) memakai `adjustment`, sehingga keduanya tidak pernah tercampur.
+- **Daftar:** `GET /api/container-returns?date=YYYY-MM-DD` (default hari ini WIB; kurir/kasir hanya miliknya sendiri, owner semua), dikelompokkan per `batch_id`, terbaru di atas. Halaman Transaksi menggabungkannya ke daftar tanggal terpilih (§10.4).
+- **Pembatalan (owner saja):** tombol **"Batalkan"** pada kartu memanggil `POST /api/stock/movements/{movement_id}/reverse` (pembalikan batch FR-STK-017): pergerakan asli diberi `is_reversed`, pergerakan kompensasi dibuat, dan pinjaman tertaut ditandai `is_reversed` di dalam transaksi DB yang sama. Dialog: `"Batalkan pengembalian kontainer ini? Stok kosong di lokasi dan saldo kontainer pelanggan akan dikembalikan."` Pembatalan yang sama juga tersedia dari Riwayat stok.
+- **Tutup Kas (FR-STL-006):** pinjaman negatif ini terhitung sebagai "kontainer kembali" milik staf pencatat pada harinya. Saat FR-STL digabungkan, endpoint ini wajib tunduk pada Gerbang A/B dan membuat baris harian (FR-STL-001/002) seperti pembuatan transaksi.
+- **Endpoint:** `POST /api/container-returns` (semua staf) dengan `{ customer_id, location_id, items: [{ product_id, quantity }], note? }` → `201` objek pengembalian; `400` dengan pesan untuk pelanggaran VAL-CON-006–011.
+
+---
+
+**FR-CON-009 — Saldo Kontainer Pelanggan & Peringatan Lebih-Kembali**
+
+- Saat pelanggan dipilih, overlay transaksi memuat `GET /api/customers/{id}/container-loans`, yang kini terbuka untuk **semua staf** (pelanggan konfidensial → `404` untuk non-owner) dan mengecualikan pinjaman `is_reversed`. Dashboard (FR-DSH-014) sudah menampilkan saldo yang sama ke semua peran.
+- Setiap baris pada toggle Kontainer Kosong menampilkan saldo saat ini: `"Pelanggan memegang N {satuan}"` (net > 0), `"N {satuan} milik pelanggan ada di kami"` (net < 0), atau `"Saldo kontainer 0"`.
+- Saldo setelah kunjungan = saldo saat ini + jumlah refillable terjual di keranjang − kontainer kosong diterima. Bila hasilnya < 0, baris tersebut dan Langkah 3 menampilkan peringatan lunak `"Melebihi pinjaman — N {satuan} akan tercatat sebagai kontainer milik pelanggan."` Pengiriman **tidak** diblokir: net < 0 adalah keadaan sah (§12.0, FR-CON-002).
+- Penjualan tanpa pelanggan tidak memiliki saldo maupun peringatan.
+
+---
+
+**FR-CON-010 — Riwayat Kontainer per Pelanggan**
+
+Modal **Pergerakan Stok** (FR-CST-011) mendapat bagian **"Riwayat Kontainer"** di bawah ringkasan produk, memakai periode, tanggal jangkar, dan rentang kustom yang sama.
+
+- **Saldo per produk:** saldo awal (sebelum periode) → saldo akhir (akhir periode), untuk setiap produk yang memiliki saldo atau peristiwa.
+- **Peristiwa:** setiap pinjaman/pengembalian di dalam periode, terbaru di atas, berisi tanggal-waktu, produk, jumlah bertanda (`+N` dipinjamkan berwarna amber, `−N` dikembalikan berwarna hijau), sumber (**Transaksi** / **Pengembalian** / **Manual**), staf, lokasi, catatan, dan **saldo setelah** peristiwa untuk produk itu.
+- **Aturan hitung:** hanya pinjaman efektif — `is_reversed = false` dan bukan milik transaksi yang dibatalkan — sehingga saldo berjalan selalu sama dengan saldo net FR-CON-004 dan transaksi yang dibatalkan tidak menampilkan baris kompensasinya. Peristiwa dengan waktu yang sama diurutkan pinjaman (+) sebelum pengembalian (−).
+- **Sumber & lokasi:** `transaction_id` terisi → **Transaksi** (lokasi transaksi); tanpa transaksi dengan pergerakan `receive` tertaut → **Pengembalian** (FR-CON-008, lokasi tujuan); selain itu → **Manual** (FR-CON-006, lokasi dari pergerakan tertaut bila ada).
+- **Akses:** semua peran; pelanggan konfidensial → `404` untuk non-owner. Dimuat saat modal dibuka dan saat periode berubah; tanpa polling.
+- **Empty state:** `"Belum ada riwayat kontainer pada periode ini."` · Gagal: `"Gagal memuat riwayat kontainer."`
+- **Endpoint:** `GET /api/customers/{id}/container-history` dengan `period`, `date`, `start_date`, `end_date` (aturan sama dengan FR-CST-011) → `{ customer_id, customer_name, period, start_date, end_date, products: [{ product_id, product_name, product_unit, opening_balance, closing_balance }], events: [{ id, created_at, product_id, product_name, product_unit, quantity, source, transaction_id, location_name, staff_name, note, balance_after }] }` dengan `source` = `transaction` / `return` / `manual`.
+
+---
+
+**FR-CON-011 — Konsistensi Riwayat Kontainer**
+
+- **Riwayat stok (FR-STK-008):** `customer_name` diisi untuk setiap pergerakan yang terkait transaksi berpelanggan atau `ContainerLoan`, dan rute ditampilkan sebagai `{lokasi asal atau pelanggan} → {lokasi tujuan atau pelanggan}` — mis. `"Toko Bu Ani → Truk Andi"` untuk kontainer kosong yang diterima. Respons menambah `transaction_id`.
+- **Pembalikan (FR-STK-017):** pergerakan dengan `transaction_id` tidak dapat dibatalkan dari Riwayat (`"Pergerakan ini bagian dari transaksi. Batalkan transaksinya."`) dan tombolnya disembunyikan; sebelumnya kontainer kosong pada transaksi dapat dibalik di sana tanpa membalik pinjamannya. Penandaan `ContainerLoan` sebagai `is_reversed` kini terjadi di dalam transaksi DB yang sama dengan pergerakan kompensasi.
+- **Pergerakan Stok per pelanggan (FR-CST-011):** pergerakan tanpa transaksi diatribusikan lewat `ContainerLoan.customer_id`, sehingga pengembalian FR-CON-008 terhitung sebagai **Dikembalikan**. Pinjaman manual owner (`adjustment`) tetap tidak terhitung.
+- **Detail transaksi (FR-TXN-008):** menampilkan kontainer kosong yang diterima.
+
+---
+
 ### 12.3 Validation Rules
 
 | ID | Field | Rule | Error Message |
@@ -1103,10 +1167,19 @@ The **Kontainer** tab in `StockPage` (owner only) provides a search input above 
 | VAL-CON-003 | `quantity` | Required, non-zero integer | `"Jumlah wajib diisi dan tidak boleh nol."` |
 | VAL-CON-004 | `location_id` | Required, active location | `"Lokasi tidak valid."` |
 | VAL-CON-005 | `container_status` | Required per item, must be `filled` or `empty` | `"Status kontainer harus 'filled' atau 'empty' untuk pinjaman kontainer."` |
+| VAL-CON-006 | `items` (pengembalian, FR-CON-008) | Minimal satu item | `"Tambahkan minimal satu kontainer kosong."` |
+| VAL-CON-007 | `items[].product_id` (pengembalian) | Produk `refillable` aktif; tidak boleh duplikat | `"Kontainer kosong hanya berlaku untuk produk refillable yang aktif."` / `"Produk tidak boleh duplikat."` |
+| VAL-CON-008 | `items[].quantity` (pengembalian) | Bilangan bulat ≥ 1 | `"Jumlah kontainer minimal 1."` |
+| VAL-CON-009 | `location_id` (pengembalian) | Lokasi aktif; kurir → kendaraan yang ditugaskan kepadanya; kasir → gudang; owner → lokasi aktif mana pun | `"Lokasi tidak valid."` / `"Lokasi tidak valid untuk peran Anda."` |
+| VAL-CON-010 | `customer_id` (pengembalian) | Pelanggan aktif; non-owner tidak dapat memakai pelanggan konfidensial | `"Pelanggan tidak valid."` |
+| VAL-CON-011 | `note` (pengembalian) | Opsional, maks. 255 karakter | `"Catatan tidak boleh lebih dari 255 karakter."` |
 
 ### 12.4 UI Behavior
 
-- **Transaction form Langkah 3 — "Kontainer Kosong Diterima dari Pelanggan (opsional)":** One input per refillable product in the cart. Label: "[ProductName]". Hint: "Bisa lebih dari jumlah yang dijual jika pelanggan memberikan kontainer ekstra". No maximum constraint.
+- **Transaction form Langkah 2 — toggle "Kontainer Kosong":** one row per active refillable product (search input `"Cari produk..."`) with a −/input/+ control, the customer's balance line (FR-CON-009) and an inline amber over-return warning. Hint above the list: `"Bisa lebih dari jumlah yang dijual jika pelanggan memberikan kontainer ekstra."` Anonymous sale: info banner `"Tanpa pelanggan, kontainer kosong hanya menambah stok kosong dan hanya dapat dicatat bersama penjualan."` No maximum constraint.
+- **Transaction form Langkah 3:** with a sale — read-only "Kontainer Kosong Diterima" block in the summary; without a sale — the return confirmation screen of FR-CON-008 (title `"Pengembalian — {pelanggan}"`).
+- **Transaction list — Pengembalian Kontainer cards:** see §10.4.
+- **Pergerakan Stok modal — "Riwayat Kontainer":** see FR-CON-010.
 - **StockPage Kontainer tab (Owner only):**
   - **Customer search:** input pencarian di atas daftar (`"Cari nama pelanggan..."`) memfilter grup pelanggan berdasarkan nama (lihat FR-CON-007); input hanya tampil bila tab memiliki minimal satu entri net ≠ 0.
   - **Positive-net rows (orange):** "[CustomerName] memegang [N] kontainer kami" — inline "Catat Pengembalian" form with qty input and confirm button.
@@ -1277,7 +1350,7 @@ The dashboard shall include a **"Kontainer Pelanggan"** section positioned immed
 - **Low stock:** Warning badge on products ≤ 5
 - **Recent transactions:** 10 rows inline, not paginated; each row is **clickable** to open a Detail Transaksi modal (FR-DSH-008). For kasir/kurir only their own transactions are shown.
 - **Customer debt section (FR-DSH-009):** Below Transaksi Terkini; always shows current store-wide state; not date-filtered; sorted by debt descending. Shown to all roles.
-- **Container loans section (FR-DSH-014):** Positioned below "Hutang Pelanggan" and above "Pergerakan Stok"; always shows the current store-wide container balance; not date-filtered; shown to all roles. Each section renders one **collapsed row per customer** — tapping the row expands or collapses it to reveal one row per product. Customer row: name (left) plus the summary `"{N} produk · {M} unit"` (N = number of product rows in that section, M = `Σ|net|`) and a chevron rotated 90° when open. Product row: product name and unit (left); net value with unit (right, amber when net > 0, blue when net < 0) followed by the note `"belum dikembalikan"` (net > 0) or `"kontainer mereka ada di kami"` (net < 0). Rows are **read-only** — no tap navigation and no action button; recording a return stays on the Stock page Kontainer tab (FR-CON-005/006). The expand/collapse state is tracked per section and survives the 5-second polling refresh. A section with no customers is not rendered. Empty state (no non-zero net at all): `"Tidak ada transaksi kontainer aktif."`
+- **Container loans section (FR-DSH-014):** Positioned below "Hutang Pelanggan" and above "Pergerakan Stok"; always shows the current store-wide container balance; not date-filtered; shown to all roles. Each section renders one **collapsed row per customer** — tapping the row expands or collapses it to reveal one row per product. Customer row: name (left) plus the summary `"{N} produk · {M} unit"` (N = number of product rows in that section, M = `Σ|net|`) and a chevron rotated 90° when open. Product row: product name and unit (left); net value with unit (right, amber when net > 0, blue when net < 0) followed by the note `"belum dikembalikan"` (net > 0) or `"kontainer mereka ada di kami"` (net < 0). Rows are **read-only** — no tap navigation and no action button; returns are recorded from the transaction overlay (FR-CON-002/008) or the Owner's Stock page Kontainer tab (FR-CON-006). The expand/collapse state is tracked per section and survives the 5-second polling refresh. A section with no customers is not rendered. Empty state (no non-zero net at all): `"Tidak ada transaksi kontainer aktif."`
 - **Staff revenue pie chart (FR-DSH-010):** Positioned below "Pendapatan 7 Hari"; filtered by selected date; only completed transactions; staff with revenue = 0 excluded; legend shows name + %; empty state: `"Tidak ada data pendapatan untuk hari ini."` **Hidden entirely for kasir and kurir.**
 - **Empty state (chart):** `"Tidak ada data pendapatan untuk minggu ini."`
 - **Empty state (transactions):** `"Belum ada transaksi tercatat pada tanggal ini."`
@@ -1316,7 +1389,10 @@ The dashboard shall include a **"Kontainer Pelanggan"** section positioned immed
 | **Payments** — Add payment on any txn | ✅ | ❌ | ❌ |
 | **Payments** — Add payment on own txn | ✅ | ✅ | ✅ |
 | **Payments** — Standalone debt payment | ✅ | ❌ | ❌ |
-| **Container Loans** — View (Stock page Kontainer tab) / standalone return | ✅ | ❌ | ❌ |
+| **Container Loans** — View Stock page Kontainer tab / manual input (FR-CON-006) | ✅ | ❌ | ❌ |
+| **Container Loans** — Return without a sale (FR-CON-008) | ✅ | ✅ | ✅ |
+| **Container Loans** — Cancel a return without a sale | ✅ | ❌ | ❌ |
+| **Container Loans** — Customer balance & history (FR-CON-009/010) | ✅ | ✅ | ✅ |
 | **Container Loans** — View summary (Dashboard section, FR-DSH-014) | ✅ | ✅ | ✅ |
 | **Container Loans** — Return during transaction | ✅ | ✅ | ✅ |
 | **Expenses** — Manage (Arus Kas page, FR-CSH-006) | ✅ | ❌ | ❌ |

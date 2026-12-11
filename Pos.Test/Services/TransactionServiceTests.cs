@@ -377,4 +377,159 @@ public class TransactionServiceTests
         Assert.Null(tx);
         Assert.NotNull(err);
     }
+
+    // ── Container returns — FR-CON-002 / FR-TXN-008 / FR-TXN-009 / FR-TXN-012 ─
+
+    private CreateTransactionRequest SaleWithReturn(
+        Guid? customerId, Guid locationId, string type, Guid soldProductId, int sold, params ContainerReturnRequest[] returns) =>
+        new(type, customerId, locationId,
+            new[] { new TransactionItemRequest(soldProductId, sold, 5000m) },
+            sold * 5000m, "cash", null, returns, null);
+
+    private int EmptyNetAt(Guid locationId) =>
+        _db.StockMovements.Where(m => m.ToLocationId == locationId && m.ContainerStatus == ContainerStatus.Empty).Sum(m => m.Quantity)
+        - _db.StockMovements.Where(m => m.FromLocationId == locationId && m.ContainerStatus == ContainerStatus.Empty).Sum(m => m.Quantity);
+
+    [Fact]
+    public async Task Create_ContainerReturnForProductNotInCart_Succeeds()
+    {
+        // Sells a simple product and takes back empties of a refillable one.
+        var req = SaleWithReturn(CustomerId, LocationId, "counter", SimpleProductId, 1,
+            new ContainerReturnRequest(RefillableProductId, 2));
+
+        var (tx, error) = await _sut.CreateAsync(req, KasirId, "kasir");
+
+        Assert.Null(error);
+        Assert.Contains(_db.ContainerLoans, cl =>
+            cl.TransactionId == tx!.Id && cl.ProductId == RefillableProductId && cl.Quantity == -2);
+        Assert.Equal(2, EmptyNetAt(LocationId));
+        Assert.Equal(2, Assert.Single(tx!.ContainerReturns).Quantity);
+    }
+
+    [Fact]
+    public async Task Create_ContainerReturnOfSimpleProduct_ReturnsError()
+    {
+        var req = SaleWithReturn(CustomerId, LocationId, "counter", SimpleProductId, 1,
+            new ContainerReturnRequest(SimpleProductId, 1));
+
+        var (tx, error) = await _sut.CreateAsync(req, KasirId, "kasir");
+
+        Assert.Null(tx);
+        Assert.Equal("Kontainer kosong hanya berlaku untuk produk refillable yang aktif.", error);
+        Assert.Empty(_db.Transactions);
+    }
+
+    [Fact]
+    public async Task Create_ContainerReturnNegativeQuantity_ReturnsError()
+    {
+        var req = SaleWithReturn(CustomerId, LocationId, "counter", SimpleProductId, 1,
+            new ContainerReturnRequest(RefillableProductId, -1));
+
+        var (tx, error) = await _sut.CreateAsync(req, KasirId, "kasir");
+
+        Assert.Null(tx);
+        Assert.Equal("Jumlah kembalian kontainer tidak boleh negatif.", error);
+    }
+
+    [Fact]
+    public async Task Create_ContainerReturnZeroQuantity_IsIgnored()
+    {
+        var req = SaleWithReturn(CustomerId, LocationId, "counter", SimpleProductId, 1,
+            new ContainerReturnRequest(RefillableProductId, 0));
+
+        var (tx, error) = await _sut.CreateAsync(req, KasirId, "kasir");
+
+        Assert.Null(error);
+        Assert.NotNull(tx);
+        Assert.DoesNotContain(_db.StockMovements, m => m.ContainerStatus == ContainerStatus.Empty);
+        Assert.Empty(tx!.ContainerReturns);
+    }
+
+    [Fact]
+    public async Task Create_AnonymousSaleWithContainerReturn_RecordsEmptyStockWithoutLoan()
+    {
+        var req = SaleWithReturn(null, LocationId, "counter", RefillableProductId, 1,
+            new ContainerReturnRequest(RefillableProductId, 1));
+
+        var (tx, error) = await _sut.CreateAsync(req, KasirId, "kasir");
+
+        Assert.Null(error);
+        Assert.Empty(_db.ContainerLoans);
+        var empty = Assert.Single(_db.StockMovements.Where(m => m.ContainerStatus == ContainerStatus.Empty).ToList());
+        Assert.Equal(MovementType.Receive, empty.MovementType);
+        Assert.Equal(LocationId, empty.ToLocationId);
+        Assert.Equal(tx!.Id, empty.TransactionId);
+        Assert.Equal(1, Assert.Single(tx.ContainerReturns).Quantity);
+    }
+
+    [Fact]
+    public async Task Cancel_AnonymousContainerReturn_ReversesEmptyStock()
+    {
+        var (tx, _) = await _sut.CreateAsync(
+            SaleWithReturn(null, LocationId, "counter", RefillableProductId, 1, new ContainerReturnRequest(RefillableProductId, 1)),
+            KasirId, "kasir");
+
+        var (success, error) = await _sut.UpdateStatusAsync(tx!.Id, new UpdateTransactionStatusRequest("cancelled"), OwnerId, "owner");
+
+        Assert.True(success, error);
+        Assert.Equal(0, EmptyNetAt(LocationId));
+        Assert.Single(_db.StockMovements.Where(m =>
+            m.IsReversal && m.MovementType == MovementType.Dispatch && m.ContainerStatus == ContainerStatus.Empty));
+    }
+
+    [Fact]
+    public async Task Cancel_WithContainerReturn_NetsLoansAndEmptyStockToZero()
+    {
+        var (tx, _) = await _sut.CreateAsync(
+            SaleWithReturn(CustomerId, VehicleId, "delivery", RefillableProductId, 2, new ContainerReturnRequest(RefillableProductId, 3)),
+            KurirId, "kurir");
+
+        await _sut.UpdateStatusAsync(tx!.Id, new UpdateTransactionStatusRequest("cancelled"), OwnerId, "owner");
+
+        Assert.Equal(0, _db.ContainerLoans.Where(cl => cl.CustomerId == CustomerId && !cl.IsReversed).Sum(cl => cl.Quantity));
+        Assert.Equal(0, EmptyNetAt(VehicleId));
+        // Exactly one compensating empty movement — no double reversal
+        Assert.Single(_db.StockMovements.Where(m => m.IsReversal && m.ContainerStatus == ContainerStatus.Empty));
+    }
+
+    [Fact]
+    public async Task Cancel_ReturnMovementAlreadyReversed_IsNotReversedAgain()
+    {
+        var (tx, _) = await _sut.CreateAsync(
+            SaleWithReturn(CustomerId, VehicleId, "delivery", RefillableProductId, 1, new ContainerReturnRequest(RefillableProductId, 2)),
+            KurirId, "kurir");
+
+        // Legacy data: the empties were reversed from the Riwayat tab before FR-CON-011 blocked it.
+        var returnMovement = _db.StockMovements.Single(m => m.TransactionId == tx!.Id && m.ContainerStatus == ContainerStatus.Empty);
+        returnMovement.IsReversed = true;
+        _db.StockMovements.Add(new StockMovement
+        {
+            ProductId = returnMovement.ProductId, MovementType = MovementType.Receive, ContainerStatus = ContainerStatus.Empty,
+            Quantity = returnMovement.Quantity, FromLocationId = returnMovement.ToLocationId,
+            IsReversal = true, CreatedBy = OwnerId
+        });
+        _db.SaveChanges();
+
+        await _sut.UpdateStatusAsync(tx!.Id, new UpdateTransactionStatusRequest("cancelled"), OwnerId, "owner");
+
+        Assert.Equal(0, EmptyNetAt(VehicleId));
+        Assert.DoesNotContain(_db.StockMovements, m =>
+            m.TransactionId == tx.Id && m.IsReversal && m.ContainerStatus == ContainerStatus.Empty);
+    }
+
+    [Fact]
+    public async Task GetById_CancelledTransaction_ListsOnlyTheOriginalReturns()
+    {
+        var (tx, _) = await _sut.CreateAsync(
+            SaleWithReturn(CustomerId, VehicleId, "delivery", RefillableProductId, 2, new ContainerReturnRequest(RefillableProductId, 1)),
+            KurirId, "kurir");
+        await _sut.UpdateStatusAsync(tx!.Id, new UpdateTransactionStatusRequest("cancelled"), OwnerId, "owner");
+
+        var detail = await _sut.GetByIdAsync(tx.Id, OwnerId, "owner");
+
+        // The compensating loan of the 2 sold (−2) must not show up as a return.
+        var ret = Assert.Single(detail!.ContainerReturns);
+        Assert.Equal(1, ret.Quantity);
+        Assert.Equal("Galon", ret.ProductName);
+    }
 }

@@ -512,7 +512,7 @@ public class CustomerServiceTests
     [Fact]
     public async Task GetContainerLoans_NonExistentCustomer_ReturnsNull()
     {
-        var result = await _sut.GetContainerLoansAsync(Guid.NewGuid());
+        var result = await _sut.GetContainerLoansAsync(Guid.NewGuid(), "owner");
         Assert.Null(result);
     }
 
@@ -850,6 +850,252 @@ public class CustomerServiceTests
         Assert.Equal("Bu Ani", result.CustomerName);
         Assert.Equal("2026-03-01", result.StartDate);
         Assert.Equal("2026-03-31", result.EndDate);
+    }
+
+    // ── Container balance & history — FR-CON-009 / FR-CON-010 / FR-CON-011 ─
+
+    private Guid AddLoan(Guid customerId, int quantity, DateTime createdAt,
+        Guid? transactionId = null, bool isReversed = false)
+    {
+        var id = Guid.NewGuid();
+        _db.ContainerLoans.Add(new ContainerLoan
+        {
+            Id = id, CustomerId = customerId, ProductId = ProductId, Quantity = quantity,
+            TransactionId = transactionId, IsReversed = isReversed,
+            CreatedBy = StaffId, CreatedAt = createdAt
+        });
+        _db.SaveChanges();
+        return id;
+    }
+
+    private Guid AddTransaction(Guid customerId, DateTime createdAt, TransactionStatus status = TransactionStatus.Completed)
+    {
+        var id = Guid.NewGuid();
+        _db.Transactions.Add(new Transaction
+        {
+            Id = id, TransactionType = TransactionType.Delivery, CustomerId = customerId, StaffId = StaffId,
+            LocationId = LocationId, Status = status, PaymentMethod = PaymentMethod.Cash, CreatedAt = createdAt
+        });
+        _db.SaveChanges();
+        return id;
+    }
+
+    /// <summary>A return without a sale (FR-CON-008): a negative loan plus its linked receive/empty movement.</summary>
+    private void AddStandaloneReturn(Guid customerId, int quantity, DateTime createdAt, bool isReversed = false)
+    {
+        var loanId = AddLoan(customerId, -quantity, createdAt, isReversed: isReversed);
+        _db.StockMovements.Add(new StockMovement
+        {
+            Id = Guid.NewGuid(), ProductId = ProductId, MovementType = MovementType.Receive,
+            ContainerStatus = ContainerStatus.Empty, Quantity = quantity, ToLocationId = LocationId,
+            ContainerLoanId = loanId, BatchId = Guid.NewGuid(), IsReversed = isReversed,
+            CreatedBy = StaffId, CreatedAt = createdAt
+        });
+        _db.SaveChanges();
+    }
+
+    /// <summary>An owner manual loan (FR-CON-006): a loan plus its linked adjustment movement.</summary>
+    private void AddManualLoan(Guid customerId, int quantity, DateTime createdAt)
+    {
+        var loanId = AddLoan(customerId, quantity, createdAt);
+        _db.StockMovements.Add(new StockMovement
+        {
+            Id = Guid.NewGuid(), ProductId = ProductId, MovementType = MovementType.Adjustment,
+            ContainerStatus = quantity > 0 ? ContainerStatus.Filled : ContainerStatus.Empty,
+            Quantity = Math.Abs(quantity),
+            FromLocationId = quantity > 0 ? LocationId : null,
+            ToLocationId = quantity > 0 ? null : LocationId,
+            ContainerLoanId = loanId, BatchId = Guid.NewGuid(), CreatedBy = StaffId, CreatedAt = createdAt
+        });
+        _db.SaveChanges();
+    }
+
+    private async Task<CustomerContainerHistoryResponse> GetHistoryAsync(Guid customerId, string period, DateOnly anchor)
+    {
+        var resolved = Pos.Api.Services.StockPeriodRange.TryResolve(
+            period, anchor, null, null, out var normalized, out var start, out var end, out var error);
+        Assert.True(resolved, error);
+        return (await _sut.GetContainerHistoryAsync(customerId, normalized, start, end, "owner"))!;
+    }
+
+    [Fact]
+    public async Task GetContainerLoans_ExcludesReversedLoans()
+    {
+        var customerId = AddCustomer("Bu Ani");
+        AddLoan(customerId, 5, WibNoon(SummaryAnchor));
+        AddLoan(customerId, -2, WibNoon(SummaryAnchor), isReversed: true);
+
+        var result = await _sut.GetContainerLoansAsync(customerId, "kasir");
+
+        Assert.Equal(5, Assert.Single(result!.Items).NetQuantity);
+    }
+
+    [Fact]
+    public async Task GetContainerLoans_ConfidentialCustomer_HiddenFromNonOwner()
+    {
+        var customer = new Customer { Name = "Rahasia", IsActive = true, IsConfidential = true };
+        _db.Customers.Add(customer);
+        _db.SaveChanges();
+
+        Assert.Null(await _sut.GetContainerLoansAsync(customer.Id, "kurir"));
+        Assert.NotNull(await _sut.GetContainerLoansAsync(customer.Id, "owner"));
+    }
+
+    [Fact]
+    public async Task GetStockSummary_StandaloneReturn_CountsAsReturned()
+    {
+        var customerId = AddCustomer("Bu Ani");
+        AddStandaloneReturn(customerId, 4, WibNoon(SummaryAnchor));
+
+        var result = await GetSummaryAsync(customerId, "day", SummaryAnchor);
+        var entry = Assert.Single(result.Items);
+
+        Assert.Equal(4, entry.TotalReturned);
+        Assert.Equal(0, entry.TotalSold);
+        Assert.Equal(4, Assert.Single(entry.Staff).Returned);
+    }
+
+    [Fact]
+    public async Task GetStockSummary_OtherCustomersStandaloneReturn_Excluded()
+    {
+        var customerId = AddCustomer("Bu Ani");
+        var otherId = AddCustomer("Pak Joko");
+        AddStandaloneReturn(otherId, 4, WibNoon(SummaryAnchor));
+
+        var result = await GetSummaryAsync(customerId, "day", SummaryAnchor);
+
+        Assert.Empty(result.Items);
+    }
+
+    [Fact]
+    public async Task GetStockSummary_OwnerManualContainerLoans_NotCounted()
+    {
+        var customerId = AddCustomer("Bu Ani");
+        AddManualLoan(customerId, -3, WibNoon(SummaryAnchor));
+        AddManualLoan(customerId, 2, WibNoon(SummaryAnchor));
+
+        var result = await GetSummaryAsync(customerId, "day", SummaryAnchor);
+
+        Assert.Empty(result.Items);
+    }
+
+    [Fact]
+    public async Task GetContainerHistory_NonExistentCustomer_ReturnsNull()
+    {
+        var result = await _sut.GetContainerHistoryAsync(Guid.NewGuid(), "day", SummaryAnchor, SummaryAnchor, "owner");
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task GetContainerHistory_ConfidentialCustomer_HiddenFromNonOwner()
+    {
+        var customer = new Customer { Name = "Rahasia", IsActive = true, IsConfidential = true };
+        _db.Customers.Add(customer);
+        _db.SaveChanges();
+
+        Assert.Null(await _sut.GetContainerHistoryAsync(customer.Id, "day", SummaryAnchor, SummaryAnchor, "kasir"));
+        Assert.NotNull(await _sut.GetContainerHistoryAsync(customer.Id, "day", SummaryAnchor, SummaryAnchor, "owner"));
+    }
+
+    [Fact]
+    public async Task GetContainerHistory_OpeningBalance_RunningBalance_AndClosing()
+    {
+        var customerId = AddCustomer("Bu Ani");
+        AddLoan(customerId, 10, WibNoon(SummaryAnchor.AddDays(-1)));          // before the period → opening
+        AddLoan(customerId, -4, WibNoon(SummaryAnchor));
+        AddLoan(customerId, 3, WibNoon(SummaryAnchor).AddHours(1));
+        AddLoan(customerId, 99, WibNoon(SummaryAnchor.AddDays(1)));           // after the period → ignored
+
+        var result = await GetHistoryAsync(customerId, "day", SummaryAnchor);
+
+        var product = Assert.Single(result.Products);
+        Assert.Equal(10, product.OpeningBalance);
+        Assert.Equal(9, product.ClosingBalance);
+        // Newest first
+        Assert.Equal(new[] { 3, -4 }, result.Events.Select(e => e.Quantity));
+        Assert.Equal(new[] { 9, 6 }, result.Events.Select(e => e.BalanceAfter));
+        Assert.Equal("2026-03-18", result.StartDate);
+        Assert.Equal("Bu Ani", result.CustomerName);
+    }
+
+    [Fact]
+    public async Task GetContainerHistory_ExcludesReversedLoansAndCancelledTransactions()
+    {
+        var customerId = AddCustomer("Bu Ani");
+        var cancelledTx = AddTransaction(customerId, WibNoon(SummaryAnchor), TransactionStatus.Cancelled);
+        AddLoan(customerId, 5, WibNoon(SummaryAnchor), transactionId: cancelledTx);
+        AddLoan(customerId, -5, WibNoon(SummaryAnchor).AddMinutes(30), transactionId: cancelledTx); // compensation
+        AddStandaloneReturn(customerId, 2, WibNoon(SummaryAnchor), isReversed: true);
+        AddLoan(customerId, 1, WibNoon(SummaryAnchor).AddHours(2));
+
+        var result = await GetHistoryAsync(customerId, "day", SummaryAnchor);
+
+        Assert.Equal(1, Assert.Single(result.Events).Quantity);
+        Assert.Equal(1, Assert.Single(result.Products).ClosingBalance);
+    }
+
+    [Fact]
+    public async Task GetContainerHistory_SourceLocationAndStaffPerEventKind()
+    {
+        var customerId = AddCustomer("Bu Ani");
+        var txId = AddTransaction(customerId, WibNoon(SummaryAnchor));
+        AddLoan(customerId, 4, WibNoon(SummaryAnchor), transactionId: txId);
+        AddStandaloneReturn(customerId, 2, WibNoon(SummaryAnchor).AddHours(1));
+        AddManualLoan(customerId, 1, WibNoon(SummaryAnchor).AddHours(2));
+
+        var events = (await GetHistoryAsync(customerId, "day", SummaryAnchor)).Events.ToList();
+
+        Assert.Equal(new[] { "manual", "return", "transaction" }, events.Select(e => e.Source));
+        Assert.Equal(txId, events[2].TransactionId);
+        Assert.Null(events[1].TransactionId);
+        Assert.All(events, e => Assert.Equal("Gudang", e.LocationName));
+        Assert.All(events, e => Assert.Equal("Staff", e.StaffName));
+    }
+
+    [Fact]
+    public async Task GetContainerHistory_SameTimestamp_LoanCountedBeforeReturn()
+    {
+        var customerId = AddCustomer("Bu Ani");
+        var at = WibNoon(SummaryAnchor);
+        AddLoan(customerId, -2, at);
+        AddLoan(customerId, 2, at);
+
+        var events = (await GetHistoryAsync(customerId, "day", SummaryAnchor)).Events.ToList();
+
+        // Chronologically +2 (balance 2) then −2 (balance 0); listed newest first.
+        Assert.Equal(new[] { -2, 2 }, events.Select(e => e.Quantity));
+        Assert.Equal(new[] { 0, 2 }, events.Select(e => e.BalanceAfter));
+    }
+
+    [Fact]
+    public async Task GetContainerHistory_OnlyOpeningBalance_ListsProductWithoutEvents()
+    {
+        var customerId = AddCustomer("Bu Ani");
+        AddLoan(customerId, 3, WibNoon(SummaryAnchor.AddDays(-10)));
+
+        var result = await GetHistoryAsync(customerId, "day", SummaryAnchor);
+
+        var product = Assert.Single(result.Products);
+        Assert.Equal(3, product.OpeningBalance);
+        Assert.Equal(3, product.ClosingBalance);
+        Assert.Empty(result.Events);
+    }
+
+    [Fact]
+    public async Task GetContainerHistory_ClosingBalanceMatchesNetBalance()
+    {
+        var customerId = AddCustomer("Bu Ani");
+        var cancelledTx = AddTransaction(customerId, WibNoon(SummaryAnchor), TransactionStatus.Cancelled);
+        AddLoan(customerId, 6, WibNoon(SummaryAnchor.AddDays(-3)));
+        AddLoan(customerId, 4, WibNoon(SummaryAnchor), transactionId: cancelledTx);
+        AddLoan(customerId, -4, WibNoon(SummaryAnchor), transactionId: cancelledTx);
+        AddStandaloneReturn(customerId, 2, WibNoon(SummaryAnchor));
+
+        var history = await GetHistoryAsync(customerId, "day", SummaryAnchor);
+        var net = await _sut.GetContainerLoansAsync(customerId, "owner");
+
+        Assert.Equal(4, Assert.Single(net!.Items).NetQuantity);
+        Assert.Equal(4, Assert.Single(history.Products).ClosingBalance);
     }
 
     }

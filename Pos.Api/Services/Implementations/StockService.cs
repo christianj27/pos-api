@@ -79,6 +79,7 @@ public class StockService(AppDbContext db) : IStockService
             .Include(m => m.ToLocation)
             .Include(m => m.Creator)
             .Include(m => m.Transaction!).ThenInclude(t => t.Customer)
+            .Include(m => m.ContainerLoan!).ThenInclude(cl => cl.Customer)
             .Where(m => m.CreatedAt >= start && m.CreatedAt < end);
 
         if (productId.HasValue)
@@ -93,9 +94,9 @@ public class StockService(AppDbContext db) : IStockService
                            m.MovementType != MovementType.Receive ||
                            m.PurchaseCost == null;
 
-            var customerName = m.MovementType == MovementType.Dispatch
-                ? m.Transaction?.Customer?.Name
-                : null;
+            // FR-CON-011: the customer of the movement's transaction or, without one, of its container loan.
+            // The Riwayat route shows it in place of the empty side (sale → customer, empties ← customer).
+            var customerName = m.Transaction?.Customer?.Name ?? m.ContainerLoan?.Customer?.Name;
 
             return new StockMovementResponse(
                 m.Id, m.ProductId, m.Product.Name,
@@ -104,7 +105,7 @@ public class StockService(AppDbContext db) : IStockService
                 m.ToLocationId, m.ToLocation?.Name,
                 showCost ? m.PurchaseCost : null,
                 m.Note, m.Creator.Name, m.CreatedAt, customerName,
-                m.BatchId, m.IsReversed, m.IsReversal, m.ContainerLoanId);
+                m.BatchId, m.IsReversed, m.IsReversal, m.ContainerLoanId, m.TransactionId);
         });
     }
 
@@ -423,6 +424,10 @@ public class StockService(AppDbContext db) : IStockService
         if (movement is null) return (null, "Pergerakan stok tidak ditemukan.");
         if (movement.MovementType == MovementType.Dispatch)
             return (null, "Pergerakan dispatch tidak dapat dibatalkan di sini. Batalkan transaksinya.");
+        // FR-CON-011: e.g. empties received during a sale — reversing them here would leave the transaction's
+        // container loan in place, and a later transaction cancellation would reverse the stock a second time.
+        if (movement.TransactionId.HasValue)
+            return (null, "Pergerakan ini bagian dari transaksi. Batalkan transaksinya.");
         if (movement.IsReversed || movement.IsReversal)
             return (null, "Pergerakan ini sudah pernah dibatalkan.");
 
@@ -465,10 +470,8 @@ public class StockService(AppDbContext db) : IStockService
                 created.Add(reversal);
             }
 
-            await db.SaveChangesAsync();
-            await tx.CommitAsync();
-
-            // Also reverse any ContainerLoan records linked to the original batch
+            // Also reverse any ContainerLoan records linked to the original batch — in the same DB transaction,
+            // so a failure can never leave the stock reversed while the customer's loan stays active.
             var loanIds = batch
                 .Select(m => m.ContainerLoanId)
                 .Where(id => id.HasValue)
@@ -484,9 +487,10 @@ public class StockService(AppDbContext db) : IStockService
 
                 foreach (var loan in loans)
                     loan.IsReversed = true;
-
-                await db.SaveChangesAsync();
             }
+
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
 
             // Build responses for created reversal movements
             var creator = await db.Users.FindAsync(requestedBy);
@@ -498,7 +502,7 @@ public class StockService(AppDbContext db) : IStockService
                     r.MovementType.ToString().ToLower(), r.ContainerStatus.ToString().ToLower(),
                     r.Quantity, r.FromLocationId, null, r.ToLocationId, null,
                     null, r.Note, creator?.Name ?? string.Empty, r.CreatedAt,
-                    null, r.BatchId, r.IsReversed, r.IsReversal, null);
+                    null, r.BatchId, r.IsReversed, r.IsReversal, null, null);
             });
 
             return (responses, null);

@@ -19,5 +19,6 @@ public record StockMovementResponse(
     Guid? BatchId,
     bool IsReversed,
     bool IsReversal,
-    Guid? ContainerLoanId
+    Guid? ContainerLoanId,
+    Guid? TransactionId
 );

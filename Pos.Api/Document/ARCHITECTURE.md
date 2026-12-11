@@ -299,7 +299,10 @@ GET    /api/customers/pricing      -- ?product_id=<id>; active customers with a 
 POST   /api/customers/pricing/bulk-adjust -- body: { product_id, amount, customer_ids[] }; adds a signed fixed amount to each
                                    -- selected customer's custom price in one SaveChanges (all or nothing); every new price must be > 0
 GET    /api/customers/{id}/debt    -- outstanding debt summary
-GET    /api/customers/{id}/container-loans  -- borrowed containers
+GET    /api/customers/{id}/container-loans  -- net container balance per product (all staff; confidential → 404 for non-owner; reversed loans excluded)
+GET    /api/customers/{id}/container-history -- FR-CON-010 ledger for a period (same params as stock-summary): opening/closing balance
+                                   -- per product + loan/return events with source, staff, location and running balance;
+                                   -- effective loans only (not is_reversed, not from a cancelled transaction)
 
 # Stock
 GET    /api/stock/levels           -- all locations; ?location_id=<id> to filter
@@ -325,7 +328,8 @@ POST   /api/stock/vendor-exchange/bulk -- exchange containers with vendor for mu
                                    -- body: { location_id, notes?, items: [{ product_id, empty_quantity, filled_quantity, purchase_cost }] }
                                    -- server creates two StockMovements records per item atomically (same as vendor-exchange but batched)
 POST   /api/stock/production       -- in-house refill (owner and kasir): atomically empty -= qty, filled += qty; product must be refillable + selfproduced
-POST   /api/stock/movements/{id}/reverse -- cancel a movement batch (owner only); reversal is atomic and batch_id-aware; sets is_reversed=true on originals, creates compensating movements with is_reversal=true; also marks linked ContainerLoan records as is_reversed=true
+POST   /api/stock/movements/{id}/reverse -- cancel a movement batch (owner only); reversal is atomic and batch_id-aware; sets is_reversed=true on originals, creates compensating movements with is_reversal=true; also marks linked ContainerLoan records as is_reversed=true in the same DB transaction
+                                   -- rejects dispatch and any movement with a transaction_id (cancel the transaction instead)
 POST   /api/stock/adjustment       -- owner only; create adjustment movement (type='adjustment') to reconcile physical vs system stock; positive qty = add, negative = remove; note required
 POST   /api/stock/adjustment/bulk  -- owner only; bulk variant of above; body: { location_id, note, items: [{ product_id, adjustment_quantity, container_status? }] }; all items share one BatchId
 
@@ -340,13 +344,15 @@ GET    /api/transactions            -- owner: all | kurir/kasir: own only; ?date
 POST   /api/transactions            -- delivery or counter
                                    -- body: { type, customer_id?, location_id, items: [{product_id, quantity, unit_price}],
                                    --         paid_amount, payment_method, notes?,
-                                   --         container_returns?: [{product_id, quantity}],  -- empty containers returned by customer at delivery
+                                   --         container_returns?: [{product_id, quantity}],  -- empty containers received; any active refillable product
                                    --         debt_payment_amount?: number }               -- optional: settle old debt alongside this transaction
                                    -- status always set to 'completed' on creation
                                    -- server creates: Transaction + TransactionItems + dispatch StockMovements + ContainerLoans (if refillable + customer)
-                                   --                + receive StockMovements for container returns + DebtPayments if debt_payment_amount > 0
+                                   --                + receive/empty StockMovements for container returns (+ negative ContainerLoans only with a customer)
+                                   --                + DebtPayments if debt_payment_amount > 0
 PUT    /api/transactions/{id}/status  -- only valid target: 'cancelled'
-                                   -- server creates compensating receive StockMovements + reverse ContainerLoans for all items
+                                   -- server creates compensating receive StockMovements + reverse ContainerLoans for all items;
+                                   -- container returns are reversed from their movements (covers anonymous returns)
                                    -- authorization: owner only
 GET    /api/transactions/{id}
 POST   /api/transactions/{id}/payments  -- record partial/full payment on transaction
@@ -355,6 +361,10 @@ POST   /api/transactions/{id}/payments  -- record partial/full payment on transa
 GET    /api/container-loans         -- owner: all; filter by customer
 POST   /api/container-loans         -- record loan event or return event
 POST   /api/container-loans/bulk    -- owner only; record multiple container loans/returns for one customer in one request (no transaction required)
+POST   /api/container-returns       -- FR-CON-008, all staff: empty containers returned WITHOUT a sale; per item one ContainerLoan (−qty,
+                                   -- no transaction) + one receive/empty StockMovement linked by container_loan_id; one batch_id per call;
+                                   -- kurir → own vehicle, kasir → warehouse, owner → any location; cancel = reverse the batch (owner)
+GET    /api/container-returns       -- ?date=YYYY-MM-DD (WIB, default today); kurir/kasir own only; grouped by batch_id
 
 # Debt
 GET    /api/debt-payments

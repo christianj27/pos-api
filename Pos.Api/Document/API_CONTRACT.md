@@ -526,11 +526,11 @@ Adds a fixed signed amount to the custom price of one product for the selected c
 ---
 
 ### GET /api/customers/{id}/container-loans
-**Auth**: Owner only
+**Auth**: All roles (owner, kasir, kurir) — FR-CON-009. A confidential customer returns `404` for non-owners.
 
 **Path Params**: `id` — UUID of the customer.
 
-Returns aggregated (net) container balances per product, not a raw event log.
+Returns aggregated (net) container balances per product, not a raw event log. Loans with `is_reversed = true` are excluded; products whose net is `0` are omitted. The transaction overlay uses it to show the customer's balance next to each empty-container row in Langkah 2.
 
 **Response `200`**
 | Field | Type | Notes |
@@ -577,7 +577,7 @@ Returns aggregated (net) container balances per product, not a raw event log.
 ### GET /api/customers/{id}/stock-summary
 **Auth**: All roles (owner, kasir, kurir)
 
-FR-CST-011 — the per-customer "Pergerakan Stok" summary behind the modal opened from the customer list. Scoped to the movements of that customer's own transactions (`StockMovement.TransactionId` → `Transaction.CustomerId`; there is no customer column on `StockMovement`). Period resolution and its error messages are identical to `GET /api/dashboard/stock-summary` (FR-DSH-012).
+FR-CST-011 — the per-customer "Pergerakan Stok" summary behind the modal opened from the customer list. Scoped to the movements of that customer: through the movement's transaction (`StockMovement.TransactionId` → `Transaction.CustomerId`), or — for a movement without a transaction — through its container loan (`StockMovement.ContainerLoanId` → `ContainerLoan.CustomerId`, FR-CON-011). There is no customer column on `StockMovement`. Period resolution and its error messages are identical to `GET /api/dashboard/stock-summary` (FR-DSH-012).
 
 **Path Params**: `id` — UUID of the customer.
 
@@ -619,13 +619,54 @@ FR-CST-011 — the per-customer "Pergerakan Stok" summary behind the modal opene
 | `items[].staff[].sold` | number | `total_sold` rule, for this staff member |
 | `items[].staff[].returned` | number | `total_returned` rule, for this staff member |
 
-**Excluded:** movements without a transaction (e.g. vendor receives), standalone container loans (`adjustment`), and every cancelled movement (`is_reversed = true` or `is_reversal = true`). Products with both totals `0` are omitted.
+**Excluded:** movements with neither a transaction nor a container loan (e.g. vendor receives), and every cancelled movement (`is_reversed = true` or `is_reversal = true`). Owner manual container loans (`adjustment`, FR-CON-006) are attributed to the customer but never match the Terjual or Dikembalikan rules, while the empties of a return without a sale (FR-CON-008, `receive`/`empty`) count as Dikembalikan. Products with both totals `0` are omitted.
 
 **Errors**
 | Status | When | Body |
 |---|---|---|
 | `400` | Invalid `period`, or an incomplete / inverted / future-dated custom range | `{ "message": "…" }` — the shared FR-DSH-012 messages |
 | `404` | `id` does not exist | — |
+
+---
+
+### GET /api/customers/{id}/container-history
+**Auth**: All roles (owner, kasir, kurir). A confidential customer returns `404` for non-owners.
+
+FR-CON-010 — the customer's container ledger for a period: opening and closing balance per product and every loan/return event in the range with its running balance. Shown as the "Riwayat Kontainer" section of the "Pergerakan Stok" modal. Query params, resolved ranges and period errors are identical to `GET /api/customers/{id}/stock-summary`.
+
+Only **effective** loans count: `is_reversed = false` and not belonging to a cancelled transaction. Their sum always equals the net balance of `GET /api/customers/{id}/container-loans`, and a cancelled transaction never shows its compensating rows.
+
+**Response `200`**
+| Field | Type | Notes |
+|---|---|---|
+| `customer_id` | string (UUID) | — |
+| `customer_name` | string | — |
+| `period` | string | Echo of the resolved period |
+| `start_date` | string (YYYY-MM-DD) | Resolved inclusive range start |
+| `end_date` | string (YYYY-MM-DD) | Resolved inclusive range end |
+| `products` | array | One entry per product with a non-zero opening/closing balance or an event in the range; sorted by `product_name` |
+| `products[].product_id` | string (UUID) | — |
+| `products[].product_name` | string | — |
+| `products[].product_unit` | string | — |
+| `products[].opening_balance` | number | Net before `start_date` (positive = customer holds our containers) |
+| `products[].closing_balance` | number | Net at the end of `end_date` |
+| `events` | array | Loan/return events inside the range, newest first; empty when there are none |
+| `events[].id` | string (UUID) | ContainerLoan id |
+| `events[].created_at` | string (ISO 8601) | — |
+| `events[].product_id` | string (UUID) | — |
+| `events[].product_name` | string | — |
+| `events[].product_unit` | string | — |
+| `events[].quantity` | number | Signed: `+N` lent (filled containers to the customer), `−N` returned |
+| `events[].source` | string | `transaction` (part of a sale) \| `return` (return without a sale, FR-CON-008) \| `manual` (owner manual input, FR-CON-006) |
+| `events[].transaction_id` | string (UUID) \| null | Set when `source = transaction` |
+| `events[].location_name` | string \| null | Transaction location, or the location of the linked stock movement |
+| `events[].staff_name` | string | Who recorded the event |
+| `events[].note` | string \| null | — |
+| `events[].balance_after` | number | Net balance of this product for the customer right after the event |
+
+Events with the same timestamp are ordered loans (+) before returns (−) when computing `balance_after`.
+
+**Errors** — same as `GET /api/customers/{id}/stock-summary`.
 
 ---
 
@@ -686,10 +727,12 @@ FR-CST-011 — the per-customer "Pergerakan Stok" summary behind the modal opene
 | `note` | string \| null | — |
 | `created_by_name` | string | — |
 | `created_at` | string (ISO 8601) | — |
+| `customer_name` | string \| null | Customer of the movement's transaction or, when there is no transaction, of its container loan (FR-CON-011); `null` otherwise. The Riwayat route shows it in place of the empty side |
 | `batch_id` | string (UUID) \| null | Groups all movements created in a single API call; used for atomic reversal |
 | `is_reversed` | boolean | `true` when this movement has been cancelled by a reversal; excluded from purchase cost aggregation |
 | `is_reversal` | boolean | `true` when this movement is a compensating correction entry created by a reversal |
-| `container_loan_id` | string (UUID) \| null | FK to ContainerLoan; set when this movement was created by a container loan operation (`POST /api/container-loans/bulk`) |
+| `container_loan_id` | string (UUID) \| null | FK to ContainerLoan; set when this movement was created by a container loan operation (`POST /api/container-loans/bulk`, `POST /api/container-returns`) |
+| `transaction_id` | string (UUID) \| null | Set when the movement was written by a transaction (sale, empty containers received during a sale, or their cancellation). Such movements cannot be reversed here |
 
 > ⚠️ **Known gap #6 (resolved)**: Frontend `StockMovement.note` now matches backend `note` field.
 
@@ -851,13 +894,14 @@ _(Cancel a movement batch atomically; reverses all movements sharing the same `b
 
 **Rules:**
 - `movement_type = dispatch` cannot be reversed via this endpoint (use transaction cancellation)
+- Any movement with a `transaction_id` cannot be reversed via this endpoint — `"Pergerakan ini bagian dari transaksi. Batalkan transaksinya."` (FR-CON-011)
 - `is_reversed = true` or `is_reversal = true` movements cannot be reversed again
 - All movements sharing the same `batch_id` are reversed together atomically
-- Linked `ContainerLoan` records (referenced by `container_loan_id` in the batch) are also reversed: marked `is_reversed = true` and excluded from `GET /api/container-loans` results
+- Linked `ContainerLoan` records (referenced by `container_loan_id` in the batch) are also reversed inside the same DB transaction: marked `is_reversed = true` and excluded from `GET /api/container-loans` results. This is how a return without a sale (FR-CON-008) is cancelled
 
 **Response `200`** — array of newly created StockMovement objects (the compensating movements), each with `is_reversal = true`.
 
-**Response `400`** — `{ "message": "..." }` if movement not found, already reversed, or is a dispatch.
+**Response `400`** — `{ "message": "..." }` if movement not found, already reversed, a dispatch, or part of a transaction.
 
 ---
 
@@ -974,7 +1018,7 @@ _(Owner/Kasir see all assignments; Kurir sees only their own)_
 | `items[].product_id` | string (UUID) | ✅ | — |
 | `items[].quantity` | number | ✅ | Positive integer |
 | `items[].unit_price` | number | ✅ | Price snapshot |
-| `container_returns` | array | ❌ | Empty containers returned by customer at delivery |
+| `container_returns` | array | ❌ | Empty containers returned by customer at delivery — any active refillable product (same rules as `POST /api/transactions`) |
 | `container_returns[].product_id` | string (UUID) | ✅ | — |
 | `container_returns[].quantity` | number | ✅ | Positive integer |
 | `debt_payment_amount` | number | ❌ | Settle pre-existing debt alongside this transaction |
@@ -1038,7 +1082,8 @@ _(Owner sees all; Kurir and Kasir see only their own transactions)_
 ### POST /api/transactions
 **Auth**: All roles
 
-> Server atomically creates: Transaction + TransactionItems + dispatch StockMovement(s) + ContainerLoans (if refillable + customer) + receive StockMovements for `container_returns` + DebtPayment if `debt_payment_amount > 0`.  
+> Server atomically creates: Transaction + TransactionItems + dispatch StockMovement(s) + ContainerLoans (if refillable + customer) + receive/empty StockMovements for `container_returns` (plus negative ContainerLoans when a customer is set) + DebtPayment if `debt_payment_amount > 0`.  
+> A return of empty containers **without** a sale is not a transaction — use `POST /api/container-returns`.  
 > `status` is always set to `completed` on creation.
 
 **Request Body**
@@ -1054,9 +1099,9 @@ _(Owner sees all; Kurir and Kasir see only their own transactions)_
 | `paid_amount` | number | ✅ | Amount collected; ≥ 0 |
 | `payment_method` | string | ✅ | `cash` \| `transfer` \| `qris` |
 | `notes` | string | ❌ | — |
-| `container_returns` | array | ❌ | Empty containers returned by customer |
-| `container_returns[].product_id` | string (UUID) | ✅ | — |
-| `container_returns[].quantity` | number | ✅ | Positive integer |
+| `container_returns` | array | ❌ | Empty containers received in this visit. Without `customer_id` (anonymous sale) only the empty stock is recorded, no ContainerLoan |
+| `container_returns[].product_id` | string (UUID) | ✅ | Any active `refillable` product — it does not have to be in `items` (VAL-TXN-011) |
+| `container_returns[].quantity` | number | ✅ | Non-negative integer; `0` entries are ignored, negative → `400` |
 | `debt_payment_amount` | number | ❌ | Settle pre-existing debt; requires `customer_id` |
 
 **Response `201`** — Transaction object (list shape, as documented above).
@@ -1082,7 +1127,7 @@ _(Owner sees all; Kurir and Kasir see only their own transactions)_
 | `payments[].method` | string | `cash` \| `transfer` \| `qris` |
 | `payments[].reference_no` | string \| null | Payment gateway reference |
 | `payments[].paid_at` | string (ISO 8601) | — |
-| `container_returns` | array | Containers returned by customer at this transaction |
+| `container_returns` | array | Empty containers received at this transaction, one entry per product. Derived from the transaction's original `receive`/`empty` stock movements (`is_reversal = false`), so anonymous returns are included and a cancelled transaction never lists its compensating loan rows |
 | `container_returns[].product_id` | string (UUID) | — |
 | `container_returns[].product_name` | string | — |
 | `container_returns[].quantity` | number | — |
@@ -1094,7 +1139,7 @@ _(Owner sees all; Kurir and Kasir see only their own transactions)_
 
 **Path Params**: `id` — UUID of the transaction.
 
-> Server creates compensating receive StockMovements and reverses ContainerLoans for all items.
+> Server creates compensating receive StockMovements and reverses ContainerLoans for all items. Empty containers received at creation are reversed from their stock movements (a compensating `dispatch`/`empty` row each, covering anonymous returns too); movements that were already reversed are skipped.
 
 **Request Body**
 | Field | Type | Required | Notes |
@@ -1197,6 +1242,62 @@ _(Record multiple container loans or returns for one customer without a transact
 **Response `200`** — array of ContainerLoan objects (one per item).
 
 **Response `400`** — `{ "message": "..." }` if customer inactive, any product not refillable, or any quantity is 0.
+
+---
+
+### POST /api/container-returns
+**Auth**: All roles (owner, kasir, kurir) — FR-CON-008
+
+Records empty containers a customer hands back **without a sale**. Not a transaction: no `Transactions`/`Payments` rows, no effect on revenue, transaction counts or cash flow. Atomically writes, per item, one `ContainerLoan` (`quantity = −N`, `transaction_id = null`) and one `StockMovement` (`receive`, `empty`, `to_location_id = location_id`, `container_loan_id` = that loan). All movements share one `batch_id`.
+
+**Request Body**
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `customer_id` | string (UUID) | ✅ | Active customer; non-owners cannot use a confidential customer (VAL-CON-010) |
+| `location_id` | string (UUID) | ✅ | Active location. Kurir → the vehicle assigned to them; kasir → a warehouse; owner → any (VAL-CON-009) |
+| `items` | array | ✅ | At least one (VAL-CON-006) |
+| `items[].product_id` | string (UUID) | ✅ | Active `refillable` product; no duplicates (VAL-CON-007) |
+| `items[].quantity` | number | ✅ | Integer ≥ 1 (VAL-CON-008) |
+| `note` | string | ❌ | Max 255 chars (VAL-CON-011) |
+
+**Response `201`** — ContainerReturn object.
+
+**ContainerReturn object**
+| Field | Type | Notes |
+|---|---|---|
+| `batch_id` | string (UUID) | Identifies the return |
+| `customer_id` | string (UUID) | — |
+| `customer_name` | string | — |
+| `location_id` | string (UUID) | — |
+| `location_name` | string | — |
+| `staff_id` | string (UUID) | Who recorded it |
+| `staff_name` | string | — |
+| `note` | string \| null | — |
+| `is_reversed` | boolean | `true` once cancelled |
+| `created_at` | string (ISO 8601) | — |
+| `items` | array | Sorted by `product_name` |
+| `items[].movement_id` | string (UUID) | Pass any of these to `POST /api/stock/movements/{id}/reverse` to cancel the whole return (owner only) |
+| `items[].container_loan_id` | string (UUID) | — |
+| `items[].product_id` | string (UUID) | — |
+| `items[].product_name` | string | — |
+| `items[].product_unit` | string | — |
+| `items[].quantity` | number | Positive |
+
+**Response `400`** — `{ "message": "..." }` for any VAL-CON-006–011 violation.
+
+> When the Daily Settlement (FR-STL) is merged, this endpoint must enforce Gate A/B and touch the user's daily settlement row, like `POST /api/transactions`.
+
+---
+
+### GET /api/container-returns
+**Auth**: All roles. Kurir/Kasir see only the returns they recorded; owner sees all.
+
+**Query Params**
+| Param | Type | Required | Notes |
+|---|---|---|---|
+| `date` | string (YYYY-MM-DD) | ❌ | WIB date; defaults to today WIB |
+
+**Response `200`** — array of ContainerReturn objects (see above), newest first, including cancelled ones (`is_reversed = true`). A return without a sale is identified as `receive` + `empty` movements with `container_loan_id` set and no `transaction_id`; owner manual loans (`adjustment`) never appear here.
 
 ---
 
