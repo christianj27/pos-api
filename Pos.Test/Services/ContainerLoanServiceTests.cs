@@ -347,7 +347,7 @@ public class ContainerLoanServiceTests
     {
         await KurirReturnAsync((GasId, 4));
 
-        var levels = await new StockService(_db).GetLevelsAsync(VehicleId);
+        var levels = await new StockService(_db, DbContextFactory.CreateGuard(_db)).GetLevelsAsync(VehicleId);
         var gas = levels.Single(l => l.ProductId == GasId);
 
         Assert.Equal(4, gas.QuantityEmpty);
@@ -373,7 +373,7 @@ public class ContainerLoanServiceTests
     public async Task CancelReturn_ReversingAnyMovement_RevertsTheWholeReturn()
     {
         var (created, _) = await KurirReturnAsync((GasId, 2), (GalonId, 1));
-        var stock = new StockService(_db);
+        var stock = new StockService(_db, DbContextFactory.CreateGuard(_db));
 
         var (reversals, error) = await stock.ReverseMovementAsync(created!.Items.First().MovementId, OwnerId);
 
@@ -412,7 +412,7 @@ public class ContainerLoanServiceTests
     public async Task GetReturns_ExcludesInSaleReturnsAndOwnerManualLoans()
     {
         // Empties taken back during a sale belong to the transaction (FR-CON-002)
-        await new TransactionService(_db).CreateAsync(
+        await new TransactionService(_db, DbContextFactory.CreateGuard(_db)).CreateAsync(
             new CreateTransactionRequest("delivery", CustomerId, VehicleId,
                 new[] { new TransactionItemRequest(GasId, 1, 20000m) },
                 20000m, "cash", null, new[] { new ContainerReturnRequest(GasId, 1) }, null),
