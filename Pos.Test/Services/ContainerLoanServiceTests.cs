@@ -35,7 +35,7 @@ public class ContainerLoanServiceTests
     public ContainerLoanServiceTests()
     {
         _db = DbContextFactory.Create(Guid.NewGuid().ToString());
-        _sut = new ContainerLoanService(_db);
+        _sut = new ContainerLoanService(_db, DbContextFactory.CreateGuard(_db));
         Seed();
     }
 
@@ -437,5 +437,96 @@ public class ContainerLoanServiceTests
 
         Assert.Single(await _sut.GetReturnsAsync(OwnerId, "owner", WibTimeZone.TodayWib()));
         Assert.Empty(await _sut.GetReturnsAsync(OwnerId, "owner", WibTimeZone.TodayWib().AddDays(-1)));
+    }
+
+    // ── Settlement gates (FR-STL-002) ──────────────────────────────────────
+
+    private static readonly DateOnly Today = WibTimeZone.TodayWib();
+
+    /// <summary>A service whose guard enforces settlement from 30 days ago, so pending days count.</summary>
+    private ContainerLoanService EnforcedSut() =>
+        new(_db, DbContextFactory.CreateGuard(_db, Today.AddDays(-30)));
+
+    private void AddSettlement(Guid userId, DateOnly date, SettlementStatus status)
+    {
+        _db.DailySettlements.Add(new DailySettlement
+        {
+            Id = Guid.NewGuid(), UserId = userId, BusinessDate = date, Status = status
+        });
+        _db.SaveChanges();
+    }
+
+    private void AssertNoContainerWrites()
+    {
+        Assert.Empty(_db.ContainerLoans);
+        Assert.Empty(_db.StockMovements);
+    }
+
+    [Fact]
+    public async Task CreateReturn_KurirWithPendingEarlierDay_IsBlocked()
+    {
+        AddSettlement(KurirId, Today.AddDays(-1), SettlementStatus.Open);
+
+        var (result, error) = await EnforcedSut().CreateReturnAsync(
+            Request(CustomerId, VehicleId, null, (GasId, 2)), KurirId, "kurir");
+
+        Assert.Null(result);
+        Assert.NotNull(error);
+        AssertNoContainerWrites();
+    }
+
+    [Fact]
+    public async Task CreateReturn_TodayAlreadyApproved_IsBlocked()
+    {
+        AddSettlement(KasirId, Today, SettlementStatus.Approved);
+
+        var (result, error) = await EnforcedSut().CreateReturnAsync(
+            Request(CustomerId, WarehouseId, null, (GalonId, 1)), KasirId, "kasir");
+
+        Assert.Null(result);
+        Assert.NotNull(error);
+        AssertNoContainerWrites();
+    }
+
+    [Fact]
+    public async Task CreateReturn_OpenDay_OpensTodaysSettlementRow()
+    {
+        var (result, error) = await EnforcedSut().CreateReturnAsync(
+            Request(CustomerId, VehicleId, null, (GasId, 1)), KurirId, "kurir");
+
+        Assert.Null(error);
+        Assert.NotNull(result);
+        var row = Assert.Single(_db.DailySettlements.ToList());
+        Assert.Equal(KurirId, row.UserId);
+        Assert.Equal(Today, row.BusinessDate);
+    }
+
+    [Fact]
+    public async Task CreateBulk_KasirWithPendingEarlierDay_IsBlocked()
+    {
+        AddSettlement(KasirId, Today.AddDays(-2), SettlementStatus.Submitted);
+
+        var (loans, error) = await EnforcedSut().CreateBulkAsync(
+            new BulkCreateContainerLoanRequest(CustomerId, WarehouseId,
+                new[] { new BulkContainerLoanItem(GasId, 2, "filled", null) }, null),
+            KasirId);
+
+        Assert.Null(loans);
+        Assert.NotNull(error);
+        AssertNoContainerWrites();
+    }
+
+    [Fact]
+    public async Task CreateBulk_OwnerIsNotBlockedByAPendingDay()
+    {
+        AddSettlement(OwnerId, Today.AddDays(-1), SettlementStatus.Open);
+
+        var (loans, error) = await EnforcedSut().CreateBulkAsync(
+            new BulkCreateContainerLoanRequest(CustomerId, WarehouseId,
+                new[] { new BulkContainerLoanItem(GasId, 2, "filled", null) }, null),
+            OwnerId);
+
+        Assert.Null(error);
+        Assert.Single(loans!);
     }
 }

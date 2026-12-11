@@ -8,7 +8,7 @@ using Pos.Api.Services.Interfaces;
 
 namespace Pos.Api.Services.Implementations;
 
-public class ContainerLoanService(AppDbContext db) : IContainerLoanService
+public class ContainerLoanService(AppDbContext db, ISettlementGuard guard) : IContainerLoanService
 {
     public async Task<IEnumerable<ContainerLoanResponse>> GetAllAsync(Guid? customerId)
     {
@@ -45,6 +45,8 @@ public class ContainerLoanService(AppDbContext db) : IContainerLoanService
 
         if (request.Quantity == 0)
             return (null, "Jumlah wajib diisi dan tidak boleh nol.");
+
+        if (await EnsureDayOpenAsync(createdBy) is { } dayError) return (null, dayError);
 
         var loan = new ContainerLoan
         {
@@ -89,6 +91,8 @@ public class ContainerLoanService(AppDbContext db) : IContainerLoanService
             if (!Enum.TryParse<ContainerStatus>(item.ContainerStatus, ignoreCase: true, out var cs) || cs == ContainerStatus.Na)
                 return (null, $"Status kontainer tidak valid untuk produk {item.ProductId}. Pilih 'filled' atau 'empty'.");
         }
+
+        if (await EnsureDayOpenAsync(createdBy) is { } dayError) return (null, dayError);
 
         var creator = await db.Users.FindAsync(createdBy);
         var loans = new List<ContainerLoan>();
@@ -183,6 +187,8 @@ public class ContainerLoanService(AppDbContext db) : IContainerLoanService
         if (items.Any(i => !products.TryGetValue(i.ProductId, out var p)
                            || !p.IsActive || p.Category != ProductCategory.Refillable))
             return (null, "Kontainer kosong hanya berlaku untuk produk refillable yang aktif.");
+
+        if (await EnsureDayOpenAsync(userId) is { } dayError) return (null, dayError);
 
         var batchId = Guid.NewGuid();
         await using var dbTx = await db.Database.BeginTransactionAsync();
@@ -279,4 +285,21 @@ public class ContainerLoanService(AppDbContext db) : IContainerLoanService
             })
             .OrderByDescending(r => r.CreatedAt)
             .ToList();
+
+    /// <summary>
+    /// Settlement gate for container writes (FR-STL-002), the same one stock writes use: no new loans or
+    /// returns while an earlier business day is still waiting to be settled, and never into an approved day.
+    /// </summary>
+    private async Task<string?> EnsureDayOpenAsync(Guid userId)
+    {
+        var blocked = await guard.EnsureNewWorkAllowedAsync(userId);
+        if (blocked is not null) return blocked;
+
+        var businessDate = WibTimeZone.TodayWib();
+        var locked = await guard.EnsureDayWritableAsync(userId, businessDate);
+        if (locked is not null) return locked;
+
+        await guard.TouchDayAsync(userId, businessDate);
+        return null;
+    }
 }
