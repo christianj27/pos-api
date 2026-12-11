@@ -228,18 +228,24 @@ public class CustomerService(AppDbContext db) : ICustomerService
         return new CustomerDebtSummaryResponse(customerId, customer.Name, customer.InitialDebt + totalDebt - totalPaid);
     }
 
-    public async Task<ContainerLoanSummaryResponse?> GetContainerLoansAsync(Guid customerId)
+    public async Task<ContainerLoanSummaryResponse?> GetContainerLoansAsync(Guid customerId, string? userRole)
     {
         var customer = await db.Customers.FindAsync(customerId);
-        if (customer is null) return null;
+        if (customer is null || (customer.IsConfidential && userRole != "owner")) return null;
 
-        var loans = await db.ContainerLoans
-            .Include(cl => cl.Product)
-            .Where(cl => cl.CustomerId == customerId)
-            .GroupBy(cl => new { cl.ProductId, cl.Product.Name, cl.Product.Unit })
-            .Select(g => new ContainerLoanNetItem(g.Key.ProductId, g.Key.Name, g.Key.Unit, g.Sum(cl => cl.Quantity)))
-            .Where(item => item.NetQuantity != 0)
+        // Grouped in memory (one customer's rows are few), like the dashboard's container section: filtering a
+        // constructed record after GroupBy cannot be translated to SQL.
+        var rows = await db.ContainerLoans
+            .Where(cl => cl.CustomerId == customerId && !cl.IsReversed)
+            .Select(cl => new { cl.ProductId, cl.Product.Name, cl.Product.Unit, cl.Quantity })
             .ToListAsync();
+
+        var loans = rows
+            .GroupBy(r => new { r.ProductId, r.Name, r.Unit })
+            .Select(g => new ContainerLoanNetItem(g.Key.ProductId, g.Key.Name, g.Key.Unit, g.Sum(r => r.Quantity)))
+            .Where(item => item.NetQuantity != 0)
+            .OrderBy(item => item.ProductName)
+            .ToList();
 
         return new ContainerLoanSummaryResponse(customerId, customer.Name, loans);
     }
@@ -281,11 +287,13 @@ public class CustomerService(AppDbContext db) : ICustomerService
 
     /// <summary>
     /// FR-CST-011 "Pergerakan Stok" per customer — per-product totals for an inclusive WIB date range.
-    /// Only movements whose transaction belongs to <paramref name="customerId"/> are counted, because
-    /// <c>StockMovement</c> has no customer column of its own.
+    /// <c>StockMovement</c> has no customer column of its own, so a movement belongs to
+    /// <paramref name="customerId"/> through its transaction or, when it has none, through its container
+    /// loan (FR-CON-011 — the empties of a return without a sale).
     /// Terjual:      dispatch movements. Refillable = filled container qty; simple = all dispatch qty.
-    /// Dikembalikan: inbound empty-container movements (the Step-3 container return written by
-    ///               <c>TransactionService</c>) — a customer only ever hands back empty containers.
+    /// Dikembalikan: inbound empty-container movements (container returns written by <c>TransactionService</c>
+    ///               or by a return without a sale) — a customer only ever hands back empty containers.
+    ///               Owner manual loans are <c>adjustment</c> movements, so they never count.
     /// Cancelled movements (is_reversed / is_reversal) are excluded; zero-activity products are omitted.
     /// </summary>
     public async Task<CustomerStockSummaryResponse?> GetStockSummaryAsync(
@@ -300,9 +308,10 @@ public class CustomerService(AppDbContext db) : ICustomerService
         var movements = await db.StockMovements
             .Include(m => m.Product)
             .Include(m => m.Transaction)
+            .Include(m => m.ContainerLoan)
             .Include(m => m.Creator)
-            .Where(m => m.Transaction != null
-                        && m.Transaction.CustomerId == customerId
+            .Where(m => ((m.Transaction != null && m.Transaction.CustomerId == customerId)
+                         || (m.TransactionId == null && m.ContainerLoan != null && m.ContainerLoan.CustomerId == customerId))
                         && m.CreatedAt >= start && m.CreatedAt < end
                         && !m.IsReversed && !m.IsReversal)
             .ToListAsync();
@@ -365,6 +374,91 @@ public class CustomerService(AppDbContext db) : ICustomerService
             rangeStart.ToString("yyyy-MM-dd"),
             rangeEnd.ToString("yyyy-MM-dd"),
             items);
+    }
+
+    /// <summary>
+    /// FR-CON-010 "Riwayat Kontainer" — the customer's container ledger for an inclusive WIB date range:
+    /// opening/closing balance per product and every loan/return inside the range with its running balance.
+    /// Only effective loans count (not reversed, not from a cancelled transaction), so the closing balance
+    /// equals the net of <see cref="GetContainerLoansAsync"/> and a cancelled transaction's compensating rows
+    /// never appear.
+    /// </summary>
+    public async Task<CustomerContainerHistoryResponse?> GetContainerHistoryAsync(
+        Guid customerId, string period, DateOnly rangeStart, DateOnly rangeEnd, string? userRole)
+    {
+        var customer = await db.Customers.FindAsync(customerId);
+        if (customer is null || (customer.IsConfidential && userRole != "owner")) return null;
+
+        var (start, _) = WibTimeZone.GetUtcDayBounds(rangeStart);
+        var (_, end) = WibTimeZone.GetUtcDayBounds(rangeEnd);
+
+        var loans = await db.ContainerLoans
+            .Include(cl => cl.Product)
+            .Include(cl => cl.Creator)
+            .Include(cl => cl.Transaction!).ThenInclude(t => t.Location)
+            .Where(cl => cl.CustomerId == customerId
+                         && !cl.IsReversed
+                         && cl.CreatedAt < end
+                         && (cl.Transaction == null || cl.Transaction.Status != TransactionStatus.Cancelled))
+            .ToListAsync();
+
+        // A loan without a transaction takes its source and location from the stock movement linked to it.
+        var standaloneIds = loans.Where(l => l.TransactionId == null).Select(l => l.Id).ToList();
+        var movementByLoan = (await db.StockMovements
+                .Include(m => m.ToLocation)
+                .Include(m => m.FromLocation)
+                .Where(m => m.ContainerLoanId != null
+                            && standaloneIds.Contains(m.ContainerLoanId.Value)
+                            && !m.IsReversal)
+                .ToListAsync())
+            .GroupBy(m => m.ContainerLoanId!.Value)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var balances = new Dictionary<Guid, int>();
+        var opening = new Dictionary<Guid, int>();
+        var events = new List<ContainerHistoryEventItem>();
+
+        // Chronological; on a tie a loan (+) comes before a return (−), as in a sale that takes empties back.
+        foreach (var loan in loans.OrderBy(l => l.CreatedAt).ThenByDescending(l => l.Quantity))
+        {
+            var balance = balances.GetValueOrDefault(loan.ProductId) + loan.Quantity;
+            balances[loan.ProductId] = balance;
+
+            if (loan.CreatedAt < start)
+            {
+                opening[loan.ProductId] = balance;
+                continue;
+            }
+
+            movementByLoan.TryGetValue(loan.Id, out var movement);
+            var source = loan.TransactionId.HasValue
+                ? "transaction"
+                : movement?.MovementType == MovementType.Receive ? "return" : "manual";
+            var locationName = loan.Transaction?.Location?.Name
+                               ?? movement?.ToLocation?.Name
+                               ?? movement?.FromLocation?.Name;
+
+            events.Add(new ContainerHistoryEventItem(
+                loan.Id, loan.CreatedAt, loan.ProductId, loan.Product.Name, loan.Product.Unit,
+                loan.Quantity, source, loan.TransactionId, locationName, loan.Creator.Name, loan.Note, balance));
+        }
+
+        var products = loans
+            .GroupBy(l => new { l.ProductId, l.Product.Name, l.Product.Unit })
+            .Select(g => new ContainerHistoryProductItem(
+                g.Key.ProductId, g.Key.Name, g.Key.Unit,
+                opening.GetValueOrDefault(g.Key.ProductId),
+                balances.GetValueOrDefault(g.Key.ProductId)))
+            .Where(p => p.OpeningBalance != 0 || p.ClosingBalance != 0 || events.Any(e => e.ProductId == p.ProductId))
+            .OrderBy(p => p.ProductName)
+            .ToList();
+
+        events.Reverse(); // newest first
+
+        return new CustomerContainerHistoryResponse(
+            customerId, customer.Name, period,
+            rangeStart.ToString("yyyy-MM-dd"), rangeEnd.ToString("yyyy-MM-dd"),
+            products, events);
     }
 
     private static CustomerResponse MapToResponse(Customer c, decimal outstandingDebt) =>

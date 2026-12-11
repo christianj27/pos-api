@@ -451,4 +451,89 @@ public class StockServiceTests
         Assert.Equal(LocationId, reversal.ToLocationId);
         Assert.Null(reversal.FromLocationId);
     }
+
+    // ── FR-CON-011 — container history consistency ─────────────────────────
+
+    private Guid AddTransaction()
+    {
+        var txId = Guid.NewGuid();
+        _db.Transactions.Add(new Transaction
+        {
+            Id = txId, TransactionType = TransactionType.Delivery, CustomerId = CustomerId, StaffId = CreatorId,
+            LocationId = LocationId, Status = TransactionStatus.Completed, PaymentMethod = PaymentMethod.Cash
+        });
+        _db.SaveChanges();
+        return txId;
+    }
+
+    [Fact]
+    public async Task ReverseMovement_TransactionLinkedMovement_ReturnsError()
+    {
+        // Empties received during a sale: reversing them here would leave the transaction's loan in place.
+        var txId = AddTransaction();
+        var movementId = Guid.NewGuid();
+        _db.StockMovements.Add(new StockMovement
+        {
+            Id = movementId, ProductId = RefillableProductId, MovementType = MovementType.Receive,
+            ContainerStatus = ContainerStatus.Empty, Quantity = 2, ToLocationId = LocationId,
+            TransactionId = txId, CreatedBy = CreatorId
+        });
+        _db.SaveChanges();
+
+        var (movements, error) = await _sut.ReverseMovementAsync(movementId, CreatorId);
+
+        Assert.Null(movements);
+        Assert.Equal("Pergerakan ini bagian dari transaksi. Batalkan transaksinya.", error);
+        Assert.False((await _db.StockMovements.FindAsync(movementId))!.IsReversed);
+        Assert.DoesNotContain(_db.StockMovements, m => m.IsReversal);
+    }
+
+    [Fact]
+    public async Task GetMovements_ContainerLoanMovement_HasLoanCustomerName()
+    {
+        var loanId = Guid.NewGuid();
+        _db.ContainerLoans.Add(new ContainerLoan
+        {
+            Id = loanId, CustomerId = CustomerId, ProductId = RefillableProductId, Quantity = -2, CreatedBy = CreatorId
+        });
+        _db.StockMovements.Add(new StockMovement
+        {
+            Id = Guid.NewGuid(), ProductId = RefillableProductId, MovementType = MovementType.Receive,
+            ContainerStatus = ContainerStatus.Empty, Quantity = 2, ToLocationId = LocationId,
+            ContainerLoanId = loanId, BatchId = Guid.NewGuid(), CreatedBy = CreatorId
+        });
+        _db.SaveChanges();
+
+        var movements = await _sut.GetMovementsAsync(null, "owner");
+
+        var linked = Assert.Single(movements, m => m.ContainerLoanId == loanId);
+        Assert.Equal("Test Customer", linked.CustomerName);
+        Assert.Null(linked.TransactionId);
+    }
+
+    [Fact]
+    public async Task GetMovements_TransactionReceive_ExposesTransactionIdAndCustomerName()
+    {
+        var txId = AddTransaction();
+        _db.StockMovements.Add(new StockMovement
+        {
+            Id = Guid.NewGuid(), ProductId = RefillableProductId, MovementType = MovementType.Receive,
+            ContainerStatus = ContainerStatus.Empty, Quantity = 1, ToLocationId = LocationId,
+            TransactionId = txId, CreatedBy = CreatorId
+        });
+        _db.SaveChanges();
+
+        var movements = await _sut.GetMovementsAsync(null, "owner");
+
+        var linked = Assert.Single(movements, m => m.TransactionId == txId);
+        Assert.Equal("Test Customer", linked.CustomerName);
+    }
+
+    [Fact]
+    public async Task GetMovements_UnlinkedMovement_HasNoCustomerName()
+    {
+        var movements = await _sut.GetMovementsAsync(null, "owner");
+
+        Assert.All(movements, m => Assert.Null(m.CustomerName));
+    }
 }

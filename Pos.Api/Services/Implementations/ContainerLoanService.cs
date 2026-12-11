@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Pos.Api.Data;
 using Pos.Api.Data.Enums;
 using Pos.Api.DTOs.ContainerLoans;
+using Pos.Api.DTOs.ContainerReturns;
 using Pos.Api.Models;
 using Pos.Api.Services.Interfaces;
 
@@ -139,4 +140,143 @@ public class ContainerLoanService(AppDbContext db) : IContainerLoanService
 
         return (responses, null);
     }
+
+    public async Task<(ContainerReturnResponse? Return, string? Error)> CreateReturnAsync(
+        CreateContainerReturnRequest request, Guid userId, string role)
+    {
+        var items = request.Items?.ToList() ?? [];
+        if (items.Count == 0)
+            return (null, "Tambahkan minimal satu kontainer kosong.");
+        if (items.Any(i => i.Quantity < 1))
+            return (null, "Jumlah kontainer minimal 1.");
+        if (items.Select(i => i.ProductId).Distinct().Count() != items.Count)
+            return (null, "Produk tidak boleh duplikat.");
+
+        var note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
+        if (note is { Length: > 255 })
+            return (null, "Catatan tidak boleh lebih dari 255 karakter.");
+
+        // Kasir/kurir never see confidential customers (FR-CST-008), so they cannot record against one.
+        var customer = await db.Customers.FindAsync(request.CustomerId);
+        if (customer is null || !customer.IsActive || (role != "owner" && customer.IsConfidential))
+            return (null, "Pelanggan tidak valid.");
+
+        var location = await db.Locations.FindAsync(request.LocationId);
+        if (location is null || !location.IsActive)
+            return (null, "Lokasi tidak valid.");
+
+        // Same locks as the transaction overlay: kurir → own vehicle, kasir → warehouse, owner → any.
+        var locationAllowed = role switch
+        {
+            "owner" => true,
+            "kurir" => location.Type == LocationType.Vehicle && location.AssignedTo == userId,
+            "kasir" => location.Type == LocationType.Warehouse,
+            _ => false
+        };
+        if (!locationAllowed)
+            return (null, "Lokasi tidak valid untuk peran Anda.");
+
+        var productIds = items.Select(i => i.ProductId).ToList();
+        var products = await db.Products
+            .Where(p => productIds.Contains(p.Id))
+            .ToDictionaryAsync(p => p.Id);
+        if (items.Any(i => !products.TryGetValue(i.ProductId, out var p)
+                           || !p.IsActive || p.Category != ProductCategory.Refillable))
+            return (null, "Kontainer kosong hanya berlaku untuk produk refillable yang aktif.");
+
+        var batchId = Guid.NewGuid();
+        await using var dbTx = await db.Database.BeginTransactionAsync();
+        try
+        {
+            foreach (var item in items)
+            {
+                var loanId = Guid.NewGuid();
+                db.ContainerLoans.Add(new ContainerLoan
+                {
+                    Id = loanId,
+                    CustomerId = customer.Id,
+                    ProductId = item.ProductId,
+                    Quantity = -item.Quantity,
+                    Note = note,
+                    CreatedBy = userId
+                });
+                db.StockMovements.Add(new StockMovement
+                {
+                    ProductId = item.ProductId,
+                    MovementType = MovementType.Receive,
+                    ContainerStatus = ContainerStatus.Empty,
+                    Quantity = item.Quantity,
+                    ToLocationId = location.Id,
+                    Note = note ?? "Pengembalian/Peminjaman kontainer kosong",
+                    ContainerLoanId = loanId,
+                    BatchId = batchId,
+                    CreatedBy = userId
+                });
+            }
+
+            await db.SaveChangesAsync();
+            await dbTx.CommitAsync();
+        }
+        catch
+        {
+            await dbTx.RollbackAsync();
+            throw;
+        }
+
+        var created = await StandaloneReturnMovements()
+            .Where(m => m.BatchId == batchId)
+            .ToListAsync();
+        return (MapReturns(created).Single(), null);
+    }
+
+    public async Task<IEnumerable<ContainerReturnResponse>> GetReturnsAsync(Guid userId, string role, DateOnly? date)
+    {
+        var (start, end) = WibTimeZone.GetUtcDayBounds(date ?? WibTimeZone.TodayWib());
+
+        var q = StandaloneReturnMovements().Where(m => m.CreatedAt >= start && m.CreatedAt < end);
+        if (role is "kurir" or "kasir")
+            q = q.Where(m => m.CreatedBy == userId);
+
+        return MapReturns(await q.ToListAsync());
+    }
+
+    /// <summary>
+    /// The original movements of returns without a sale: <c>receive</c> + <c>empty</c>, linked to a container
+    /// loan and to no transaction. Owner manual loans (FR-CON-006) are <c>adjustment</c>, so they never match.
+    /// </summary>
+    private IQueryable<StockMovement> StandaloneReturnMovements() =>
+        db.StockMovements
+            .Include(m => m.Product)
+            .Include(m => m.ToLocation)
+            .Include(m => m.Creator)
+            .Include(m => m.ContainerLoan!).ThenInclude(cl => cl.Customer)
+            .Where(m => m.MovementType == MovementType.Receive
+                        && m.ContainerStatus == ContainerStatus.Empty
+                        && m.ContainerLoanId != null
+                        && m.TransactionId == null
+                        && !m.IsReversal);
+
+    private static List<ContainerReturnResponse> MapReturns(IEnumerable<StockMovement> movements) =>
+        movements
+            .GroupBy(m => m.BatchId ?? m.Id)
+            .Select(g =>
+            {
+                var first = g.OrderBy(m => m.CreatedAt).First();
+                var loan = first.ContainerLoan!;
+                return new ContainerReturnResponse(
+                    g.Key,
+                    loan.CustomerId, loan.Customer.Name,
+                    first.ToLocationId!.Value, first.ToLocation?.Name ?? string.Empty,
+                    first.CreatedBy, first.Creator.Name,
+                    loan.Note,
+                    g.Any(m => m.IsReversed),
+                    first.CreatedAt,
+                    g.OrderBy(m => m.Product.Name)
+                        .Select(m => new ContainerReturnItemResponse(
+                            m.Id, m.ContainerLoanId!.Value, m.ProductId,
+                            m.Product.Name, m.Product.Unit, m.Quantity))
+                        .ToList());
+            })
+            .OrderByDescending(r => r.CreatedAt)
+            .ToList();
 }

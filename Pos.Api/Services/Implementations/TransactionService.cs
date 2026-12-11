@@ -39,15 +39,23 @@ public class TransactionService(AppDbContext db, ISettlementGuard guard) : ITran
             .Include(t => t.Location)
             .Include(t => t.Items).ThenInclude(i => i.Product)
             .Include(t => t.Payments)
-            .Include(t => t.ContainerLoans).ThenInclude(cl => cl.Product)
+            .Include(t => t.StockMovements).ThenInclude(sm => sm.Product)
             .FirstOrDefaultAsync(t => t.Id == id);
 
         if (t is null) return null;
         if (role is "kurir" or "kasir" && t.StaffId != userId) return null;
 
-        var containerReturns = t.ContainerLoans
-            .Where(cl => cl.Quantity < 0)
-            .Select(cl => new ContainerReturnDetail(cl.ProductId, cl.Product.Name, Math.Abs(cl.Quantity)));
+        // FR-TXN-008: read the empties received from the original receive/empty movements rather than the
+        // negative loans — that includes anonymous returns (no loan) and skips the compensating loan rows a
+        // cancellation adds, which are also negative.
+        var containerReturns = t.StockMovements
+            .Where(sm => sm.MovementType == MovementType.Receive
+                         && sm.ContainerStatus == ContainerStatus.Empty
+                         && !sm.IsReversal)
+            .GroupBy(sm => new { sm.ProductId, sm.Product.Name })
+            .Select(g => new ContainerReturnDetail(g.Key.ProductId, g.Key.Name, g.Sum(sm => sm.Quantity)))
+            .OrderBy(r => r.ProductName)
+            .ToList();
 
         return new TransactionDetailResponse(
             t.Id, t.TransactionType.ToString().ToLower(), t.Status.ToString().ToLower(),
@@ -93,6 +101,20 @@ public class TransactionService(AppDbContext db, ISettlementGuard guard) : ITran
 
         if (request.PaidAmount < 0 || request.PaidAmount > totalAmount)
             return (null, "Jumlah bayar tidak boleh melebihi total transaksi.");
+
+        // Empty containers received (FR-CON-002): any active refillable product, not only those sold here.
+        var containerReturns = request.ContainerReturns?.ToList() ?? [];
+        if (containerReturns.Any(r => r.Quantity < 0))
+            return (null, "Jumlah kembalian kontainer tidak boleh negatif.");
+        containerReturns = containerReturns.Where(r => r.Quantity > 0).ToList();
+        if (containerReturns.Count != 0)
+        {
+            var returnProductIds = containerReturns.Select(r => r.ProductId).Distinct().ToList();
+            var refillableCount = await db.Products.CountAsync(p =>
+                returnProductIds.Contains(p.Id) && p.IsActive && p.Category == ProductCategory.Refillable);
+            if (refillableCount != returnProductIds.Count)
+                return (null, "Kontainer kosong hanya berlaku untuk produk refillable yang aktif.");
+        }
 
         await using var dbTx = await db.Database.BeginTransactionAsync();
         try
@@ -166,10 +188,11 @@ public class TransactionService(AppDbContext db, ISettlementGuard guard) : ITran
                 });
             }
 
-            // Container returns
-            if (request.ContainerReturns is not null && request.CustomerId.HasValue)
+            // Container returns — the empty stock is always recorded; the customer's loan only when there
+            // is a customer to track it against (anonymous walk-in exchange, FR-TXN-012).
+            foreach (var ret in containerReturns)
             {
-                foreach (var ret in request.ContainerReturns.Where(r => r.Quantity > 0))
+                if (request.CustomerId.HasValue)
                 {
                     db.ContainerLoans.Add(new ContainerLoan
                     {
@@ -179,18 +202,18 @@ public class TransactionService(AppDbContext db, ISettlementGuard guard) : ITran
                         Quantity = -ret.Quantity,
                         CreatedBy = staffId
                     });
-
-                    db.StockMovements.Add(new StockMovement
-                    {
-                        ProductId = ret.ProductId,
-                        MovementType = MovementType.Receive,
-                        ContainerStatus = ContainerStatus.Empty,
-                        Quantity = ret.Quantity,
-                        ToLocationId = request.LocationId,
-                        TransactionId = transaction.Id,
-                        CreatedBy = staffId
-                    });
                 }
+
+                db.StockMovements.Add(new StockMovement
+                {
+                    ProductId = ret.ProductId,
+                    MovementType = MovementType.Receive,
+                    ContainerStatus = ContainerStatus.Empty,
+                    Quantity = ret.Quantity,
+                    ToLocationId = request.LocationId,
+                    TransactionId = transaction.Id,
+                    CreatedBy = staffId
+                });
             }
 
             // Debt payment
@@ -245,6 +268,14 @@ public class TransactionService(AppDbContext db, ISettlementGuard guard) : ITran
         if (role is not "owner")
             return (false, "Hanya owner yang dapat membatalkan transaksi.");
 
+        // Empties received at creation, read before every movement is flagged below. One already reversed
+        // (e.g. through the Riwayat tab before FR-CON-011 blocked it) must not be compensated twice.
+        var containerReturnMovements = stockMovements
+            .Where(sm => sm.MovementType == MovementType.Receive
+                         && sm.ContainerStatus == ContainerStatus.Empty
+                         && !sm.IsReversed && !sm.IsReversal)
+            .ToList();
+
         await using var dbTx = await db.Database.BeginTransactionAsync();
         try
         {
@@ -277,8 +308,8 @@ public class TransactionService(AppDbContext db, ISettlementGuard guard) : ITran
                 });
             }
 
-            // Reverse container loans (positive loans ? negative, container returns ? positive)
-            foreach (var loan in transaction.ContainerLoans.ToList())
+            // Reverse container loans (positive loans → negative, container returns → positive)
+            foreach (var loan in transaction.ContainerLoans.Where(l => !l.IsReversed).ToList())
             {
                 db.ContainerLoans.Add(new ContainerLoan
                 {
@@ -288,22 +319,23 @@ public class TransactionService(AppDbContext db, ISettlementGuard guard) : ITran
                     Quantity = -loan.Quantity,
                     CreatedBy = userId
                 });
+            }
 
-                // If original was a return (negative), also reverse the empty stock movement
-                if (loan.Quantity < 0)
+            // Send the empties received back out of the location. Driven by the movements rather than the
+            // loans so anonymous returns, which have no loan (FR-TXN-012), are reversed too.
+            foreach (var ret in containerReturnMovements)
+            {
+                db.StockMovements.Add(new StockMovement
                 {
-                    db.StockMovements.Add(new StockMovement
-                    {
-                        ProductId = loan.ProductId,
-                        MovementType = MovementType.Dispatch,
-                        ContainerStatus = ContainerStatus.Empty,
-                        Quantity = Math.Abs(loan.Quantity),
-                        FromLocationId = transaction.LocationId,
-                        TransactionId = transaction.Id,
-                        IsReversal = true,
-                        CreatedBy = userId
-                    });
-                }
+                    ProductId = ret.ProductId,
+                    MovementType = MovementType.Dispatch,
+                    ContainerStatus = ContainerStatus.Empty,
+                    Quantity = ret.Quantity,
+                    FromLocationId = ret.ToLocationId ?? transaction.LocationId,
+                    TransactionId = transaction.Id,
+                    IsReversal = true,
+                    CreatedBy = userId
+                });
             }
 
             await db.SaveChangesAsync();

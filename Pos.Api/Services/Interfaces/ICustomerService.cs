@@ -29,7 +29,11 @@ public interface ICustomerService
     /// </summary>
     Task<(BulkAdjustCustomerPricingResponse? Result, string? Error)> BulkAdjustPricingAsync(BulkAdjustCustomerPricingRequest request);
     Task<CustomerDebtSummaryResponse?> GetDebtAsync(Guid customerId);
-    Task<ContainerLoanSummaryResponse?> GetContainerLoansAsync(Guid customerId);
+    /// <summary>
+    /// FR-CON-009 — net container balance per product (reversed loans excluded). Returns <c>null</c> when the
+    /// customer does not exist, or is confidential and <paramref name="userRole"/> is not owner.
+    /// </summary>
+    Task<ContainerLoanSummaryResponse?> GetContainerLoansAsync(Guid customerId, string? userRole);
     Task<CustomerDebtHistoryResponse?> GetDebtHistoryAsync(Guid customerId);
 
     /// <summary>
@@ -37,4 +41,12 @@ public interface ICustomerService
     /// WIB date range. Returns <c>null</c> when the customer does not exist.
     /// </summary>
     Task<CustomerStockSummaryResponse?> GetStockSummaryAsync(Guid customerId, string period, DateOnly rangeStart, DateOnly rangeEnd);
+
+    /// <summary>
+    /// FR-CON-010 — the customer's container ledger (opening/closing balance per product and every effective
+    /// loan/return in the range with its running balance). Returns <c>null</c> when the customer does not
+    /// exist, or is confidential and <paramref name="userRole"/> is not owner.
+    /// </summary>
+    Task<CustomerContainerHistoryResponse?> GetContainerHistoryAsync(
+        Guid customerId, string period, DateOnly rangeStart, DateOnly rangeEnd, string? userRole);
 }

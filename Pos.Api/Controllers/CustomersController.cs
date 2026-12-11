@@ -93,11 +93,15 @@ public class CustomersController(ICustomerService customerService) : ControllerB
         return result is null ? NotFound() : Ok(result);
     }
 
+    /// <summary>
+    /// FR-CON-009 — net container balance per product; shown next to the empty-container rows of the
+    /// transaction overlay. All roles; a confidential customer is 404 for non-owners.
+    /// </summary>
     [HttpGet("{id:guid}/container-loans")]
-    [Authorize(Policy = "OwnerOnly")]
     public async Task<IActionResult> GetContainerLoans(Guid id)
     {
-        var result = await customerService.GetContainerLoansAsync(id);
+        var role = User.FindFirstValue(ClaimTypes.Role);
+        var result = await customerService.GetContainerLoansAsync(id, role);
         return result is null ? NotFound() : Ok(result);
     }
 
@@ -128,6 +132,29 @@ public class CustomersController(ICustomerService customerService) : ControllerB
             return BadRequest(new { message = error });
 
         var result = await customerService.GetStockSummaryAsync(id, normalizedPeriod, rangeStart, rangeEnd);
+        return result is null ? NotFound() : Ok(result);
+    }
+
+    /// <summary>
+    /// FR-CON-010 — "Riwayat Kontainer": the customer's container ledger for the same period selector as
+    /// the stock summary. All roles; a confidential customer is 404 for non-owners.
+    /// </summary>
+    [HttpGet("{id:guid}/container-history")]
+    public async Task<IActionResult> GetContainerHistory(
+        Guid id,
+        [FromQuery] string? period,
+        [FromQuery] DateOnly? date,
+        [FromQuery(Name = "start_date")] DateOnly? startDate,
+        [FromQuery(Name = "end_date")] DateOnly? endDate)
+    {
+        var anchor = date ?? WibTimeZone.TodayWib();
+
+        if (!StockPeriodRange.TryResolve(period, anchor, startDate, endDate,
+                out var normalizedPeriod, out var rangeStart, out var rangeEnd, out var error))
+            return BadRequest(new { message = error });
+
+        var role = User.FindFirstValue(ClaimTypes.Role);
+        var result = await customerService.GetContainerHistoryAsync(id, normalizedPeriod, rangeStart, rangeEnd, role);
         return result is null ? NotFound() : Ok(result);
     }
 }
