@@ -1,5 +1,5 @@
 # POS App — Architecture Plan
-> MSMe Water & Gas | Doc Version 1.2 | App Version 1.2.0 | Last updated: October 10, 2026
+> MSMe Water & Gas | Doc Version 1.3 | App Version 1.5.0-settlement | Last updated: December 24, 2026
 
 ---
 
