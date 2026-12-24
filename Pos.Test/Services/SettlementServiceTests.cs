@@ -118,6 +118,31 @@ public class SettlementServiceTests
     }
 
     [Fact]
+    public async Task KurirExpense_LowersOnlyTheirOwnExpectedCash_AndTheDayClosesAtTheNetAmount()
+    {
+        // FR-STL-014: the kurir pays for fuel out of the cash they collected.
+        AddCashSale(120000m);
+        var expenses = new ExpenseService(_db, DbContextFactory.CreateGuard(_db, Today.AddDays(-30)));
+        var (expense, expenseError) = await expenses.CreateAsync(
+            new Pos.Api.DTOs.Expenses.CreateExpenseRequest("fuel", "Isi bensin motor", 20000m, Today),
+            KurirId, "kurir");
+        Assert.Null(expenseError);
+        Assert.NotNull(expense);
+
+        var preview = await _sut.GetPreviewAsync(KurirId, Today);
+        var ownerPreview = await _sut.GetPreviewAsync(OwnerId, Today);
+
+        Assert.Equal(20000m, preview!.CashOut);
+        Assert.Equal(100000m, preview.ExpectedCash);
+        Assert.Equal(0m, ownerPreview!.CashOut);
+
+        var (settlement, error, _) = await SubmitAsync(100000m);
+
+        Assert.Null(error);
+        Assert.Equal(100000m, settlement!.ExpectedCash);
+    }
+
+    [Fact]
     public async Task GetPreviewAsync_ExcludesOtherUsersCash()
     {
         AddCashSale(120000m, collectorId: OwnerId);

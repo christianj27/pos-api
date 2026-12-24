@@ -1393,12 +1393,13 @@ Records empty containers a customer hands back **without a sale**. Not a transac
 ---
 
 ### GET /api/expenses
-**Auth**: Owner only
+**Auth**: All staff — the owner sees every expense; a kurir/kasir only ever receives their own (FR-STL-014)
 
 **Query Params**
 | Param | Type | Required | Notes |
 |---|---|---|---|
 | `date` | string (YYYY-MM-DD) | ❌ | Business date (WIB) filter applied to `expense_date`; defaults to today WIB |
+| `user_id` | string (UUID) | ❌ | Owner only: narrows the list to one recorder (used by the settlement detail modal, FR-STL-013). Ignored for kurir/kasir |
 
 **Response `200`** — array of Expense objects.
 
@@ -1415,7 +1416,7 @@ Records empty containers a customer hands back **without a sale**. Not a transac
 ---
 
 ### POST /api/expenses
-**Auth**: Owner only
+**Auth**: All staff. A kurir/kasir records only for themselves, with the limits below (FR-STL-014)
 
 **Request Body**
 | Field | Type | Required | Notes |
@@ -1434,26 +1435,30 @@ Records empty containers a customer hands back **without a sale**. Not a transac
 | `400` | `"Deskripsi pengeluaran wajib diisi."` / `"Deskripsi pengeluaran tidak boleh lebih dari 255 karakter."` |
 | `400` | `"Jumlah pengeluaran harus berupa angka positif."` |
 | `400` | `"Tanggal pengeluaran tidak boleh di masa depan."` |
+| `400` | Kurir/kasir only — `"Kategori pengeluaran ini hanya dapat dicatat oleh owner."` when `category` is `dues`, `electricity`, or `salary` (allowed: `fuel`, `gallon_cap`, `cleaning`, `other`) |
+| `400` | Kurir/kasir only — `"Pengeluaran hanya dapat dicatat untuk hari ini atau hari kerja yang settlement-nya belum disetujui."` when `expense_date` is an earlier day with no settlement row |
+| `400` | Kurir/kasir only, `expense_date` = today — the Gate A message (e.g. `"Selesaikan settlement … dulu sebelum mencatat data baru."`) while an earlier day is unapproved. An earlier day that already has an unapproved settlement row is a repair and skips Gate A |
+| `400` | Any role — the Gate B message (`"Tanggal … sudah settlement dan tidak bisa diubah lagi. …"`) when the recorder's day is `approved` |
 
 ---
 
 ### PUT /api/expenses/{id}
-**Auth**: Owner only
+**Auth**: All staff. A kurir/kasir may only change their own expenses (FR-STL-014)
 
 **Request Body** — identical to `POST /api/expenses`.
 
 **Response `200`** — updated Expense object.
 
-**Errors** — `404` (`"Pengeluaran tidak ditemukan."`) when the expense does not exist; otherwise the same `400` validations as `POST`.
+**Errors** — `404` (`"Pengeluaran tidak ditemukan."`) when the expense does not exist; `400` `"Anda hanya dapat mengubah atau menghapus pengeluaran Anda sendiri."` when a kurir/kasir targets someone else's expense; otherwise the same `400` validations as `POST`. For a kurir/kasir the category limit always applies, but the date rule (and Gate A) only applies when `expense_date` changes. Gate B is checked on both the old and the new date. Moving an expense to another day opens that day's settlement row for the recorder.
 
 ---
 
 ### DELETE /api/expenses/{id}
-**Auth**: Owner only
+**Auth**: All staff. A kurir/kasir may only delete their own expenses (FR-STL-014)
 
 **Response `204`** — no body.
 
-**Errors** — `404` (`"Pengeluaran tidak ditemukan."`) when the expense does not exist.
+**Errors** — `404` (`"Pengeluaran tidak ditemukan."`) when the expense does not exist; `400` `"Anda hanya dapat mengubah atau menghapus pengeluaran Anda sendiri."` when a kurir/kasir targets someone else's expense; `400` with the Gate B message when the day is `approved`.
 
 ---
 
@@ -1576,91 +1581,6 @@ Cancelled movements (`is_reversed=true` or `is_reversal=true`) are excluded, and
 | `timestamp` | string (ISO 8601) | Server timestamp |
 
 ---
-
-## 15. Settlements (Tutup Kas)
-
-Settlement harian per pengguna — FR-STL. Semua endpoint memerlukan autentikasi (`AllStaff`) kecuali yang
-bertanda **OwnerOnly**.
-
-### `GET /api/settlements/status`
-Status pemblokiran pemanggil; dipakai frontend untuk banner.
-
-```json
-{ "blocked": true, "blocking_business_date": "2026-09-17", "blocking_status": "submitted", "blocking_settlement_id": "...", "message": "Settlement 17 September 2026 sedang menunggu persetujuan owner." }
-```
-
-### `GET /api/settlements/preview?date=YYYY-MM-DD`
-Angka hidup untuk tanggal tersebut (default hari ini WIB). `404` bila tanggal di masa depan.
-Mengembalikan `business_date`, `status`, `settlement_id`, `expected_cash`, `counted_cash`, `cash_variance`,
-`cash_in`, `cash_out`, `cash_adjustments`, `transfer_expected`, `qris_expected`, `new_debt_total`,
-`debt_payment_total`, `vehicle_location_id`, `vehicle_location_name`, `methods[]`, `stocks[]`.
-
-### `GET /api/settlements?from=&to=&user_id=&status=`
-Daftar settlement. Non-owner hanya melihat miliknya; `user_id` hanya berlaku untuk owner.
-
-### `GET /api/settlements/{id}`
-Detail + baris metode + baris stok + jejak audit. Non-owner hanya boleh membaca miliknya (`404` bila bukan).
-
-### `POST /api/settlements/submit`
-
-| Field | Tipe | Wajib | Catatan |
-|---|---|---|---|
-| `business_date` | string (`yyyy-MM-dd`) | ❌ | Default hari ini (WIB) |
-| `counted_cash` | number | ✅ | Kas fisik yang dihitung |
-| `method_lines` | array `{ method, counted_amount }` | ❌ | Metode non-tunai default ke nilai sistem |
-| `stock_lines` | array `{ product_id, counted_filled, counted_empty }` | ❌ | Item yang tidak dikirim default ke nilai sistem |
-| `note` | string | ❌ | Maks 500 |
-
-`200` dengan objek settlement · `409` `{ message, code }` dengan `code` = `CASH_VARIANCE`, `DAY_LOCKED`, atau
-`NO_ACTIVITY` · `400` untuk validasi lain.
-
-### `POST /api/settlements/{id}/approve` **OwnerOnly**
-Setujui settlement berstatus `submitted`. Hari menjadi terkunci (Gerbang B). `400` bila status bukan `submitted`.
-
-### `POST /api/settlements/{id}/reject` **OwnerOnly**
-
-| Field | Tipe | Wajib |
-|---|---|---|
-| `reason` | string | ✅ |
-
-Mengembalikan hari ke `rejected`; pengguna kembali diblokir Gerbang A.
-
-### `POST /api/settlements/{id}/reopen` **OwnerOnly**
-
-| Field | Tipe | Wajib |
-|---|---|---|
-| `reason` | string | ✅ |
-
-Membuka hari `approved` menjadi `open`.
-
-### `POST /api/settlements/adjustments` **OwnerOnly**
-
-| Field | Tipe | Wajib | Catatan |
-|---|---|---|---|
-| `user_id` | uuid | ✅ | Pengguna yang kasnya dikoreksi |
-| `business_date` | string (`yyyy-MM-dd`) | ✅ | Tidak boleh di masa depan; ditolak bila hari sudah `approved` |
-| `amount` | number | ✅ | Bertanda: negatif = kas kurang, positif = kas lebih; tidak boleh 0 |
-| `reason` | string | ✅ | Maks 255 |
-
-### `PUT /api/transactions/{id}`
-Perbaikan transaksi sebelum settlement (FR-STL-008).
-
-| Field | Tipe | Wajib |
-|---|---|---|
-| `items` | array `{ product_id, quantity, unit_price }` | ✅ |
-| `paid_amount` | number | ✅ |
-| `payment_method` | string (`cash`/`transfer`/`qris`) | ✅ |
-| `reference_no` | string | ❌ |
-| `notes` | string | ❌ |
-| `reason` | string | ✅ |
-
-`400` dengan pesan kesalahan bila tidak berhak, hari sudah `approved`, atau transaksi memiliki lebih dari satu
-pembayaran sementara `paid_amount` diubah.
-
-### `POST /api/transactions/{id}/payments`
-Berubah dari **OwnerOnly** menjadi berbasis kepemilikan: owner boleh mencatat pada transaksi apa pun,
-kurir/kasir hanya pada transaksi miliknya (`staff_id == user id`). Pembayaran lama tetap boleh dicatat saat
-pengguna terkena Gerbang A — menagih hutang lama adalah perbaikan, bukan pekerjaan baru.
 
 ## 15. Settlements (Tutup Kas)
 

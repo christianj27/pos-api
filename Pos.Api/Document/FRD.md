@@ -1,5 +1,5 @@
 # POS App — Functional Requirements Document (FRD)
-> MSMe Water & Gas | Spec Version 5.18 | App Version 1.3.0 | December 11, 2026
+> MSMe Water & Gas | Spec Version 5.20 | App Version 1.3.1 | December 24, 2026
 
 ---
 
@@ -7,6 +7,8 @@
 
 | Version | Date | Author | Changes |
 |---|---|---|---------|
+| 5.20 | December 24, 2026 | — | FR-STL-014 baru — **Pengeluaran kurir/kasir pada Tutup Kas**. Kurir dan kasir kini dapat mencatat, mengubah, dan menghapus pengeluaran operasional **miliknya sendiri** dari halaman `/settlement`, satu pengeluaran per modal (modal dibuka lagi untuk pengeluaran berikutnya; tanpa input massal). Pengeluaran memakai tabel dan endpoint `Expenses` yang sama dengan FR-CSH-006, mengurangi **Kas yang seharusnya ada** pada settlement hari itu (`DayTotalsCalculator` sudah menghitung pengeluaran berdasarkan `created_by` + `expense_date`), dan tampil di Arus Kas owner dengan nama pencatatnya. Aturan service: kategori kurir/kasir dibatasi ke `fuel`, `gallon_cap`, `cleaning`, `other` (`dues`, `electricity`, `salary` tetap khusus owner); kurir/kasir hanya melihat/mengubah/menghapus pengeluarannya sendiri; tanggal harus hari ini (tunduk pada Gerbang A) atau hari kerja sebelumnya yang sudah memiliki baris settlement belum `approved` (jalur perbaikan); mencatat mundur ke tanggal tanpa baris settlement ditolak; ubah tanpa memindahkan tanggal tidak terkena Gerbang A; Gerbang B tetap berlaku. Memindahkan pengeluaran ke tanggal lain kini juga membuka baris settlement pada tanggal tujuan (berlaku untuk semua peran). Owner tidak berubah. Backend: `ExpensesController` berubah dari `OwnerOnly` menjadi `AllStaff` dan meneruskan id + peran pemanggil; `IExpenseService` menerima `callerId`/`role`; `GET /api/expenses` menerima `user_id` (owner only); `ExpenseCategoryExtensions.IsAllowedForStaff()`. Validasi baru VAL-STL-008–010. Frontend: komponen baru `SettlementExpenses` (blok Pengeluaran, modal catat/ubah, dialog hapus) beserta `SettlementExpenses.module.scss`; daftar pengeluaran pengguna pada modal detail owner (FR-STL-013) dengan kelas SCSS `.expenseRow`; `expenseService` menerima filter `userId` dan pemanggil mock untuk menerapkan aturan yang sama di mode mock; `STAFF_EXPENSE_CATEGORIES`/`STAFF_EXPENSE_CATEGORY_OPTIONS` pada `utils/expenseLabels.ts`; kolom mock-only `createdBy` pada tipe `Expense`; pratinjau settlement mock kini mengurangi pengeluaran pengguna. §14 dan §21.2 diperbarui. Tanpa migrasi, tanpa perubahan skema, dan tanpa bump App Version (ikut rilis settlement `1.4.0`). |
+| 5.19 | December 16, 2026 | — | Rilis aplikasi **1.3.1** (PATCH) — pembaruan keamanan dependensi frontend; tidak ada perubahan perilaku fungsional. `vite` dinaikkan dari `^8.0.10` ke `^8.4.4` dan `package-lock.json` diperbarui dalam rentang semver yang ada (antara lain `rolldown` 1.5.0, `react-router-dom` 7.18.7, `follow-redirects` 1.16.3, `eslint` 10.17.0, `typescript-eslint` 8.76.0). App Version dinaikkan ke `1.3.1` pada `package.json` dan `Pos.Api.csproj`. Kerentanan `xlsx` (GHSA-4r6h-8v6p-xvw6, GHSA-5pgg-2g8v-p4x9) belum tertangani karena registry npm tidak menyediakan versi perbaikan. Tanpa endpoint baru, tanpa migrasi, tanpa perubahan skema. |
 | 5.18 | December 11, 2026 | — | FR-STL-002 diperjelas — gerbang settlement kini juga berlaku untuk penulisan kontainer: `POST /api/container-loans/bulk` (FR-CON-006) dan pencatatan kontainer kosong tanpa penjualan (FR-CON-008) ditolak bila kurir/kasir masih memiliki hari kerja sebelumnya yang belum disetujui (Gerbang A) atau bila hari ini sudah `approved` (Gerbang B), dan membuka baris settlement hari ini seperti pergerakan stok lainnya. Owner tetap bebas dari Gerbang A. Backend: `ContainerLoanService` kini menerima `ISettlementGuard`. Tanpa endpoint baru, tanpa migrasi, tanpa perubahan skema. |
 | 5.17 | December 11, 2026 | — | FR-CON-008–011 baru — **Kontainer Kosong tanpa penjualan & Riwayat Kontainer** dan rilis aplikasi **1.3.0**. Kurir, kasir, dan owner kini dapat mencatat kontainer kosong yang diserahkan pelanggan **tanpa penjualan** langsung dari overlay Transaksi Baru: Langkah 2 mendapat toggle **Produk / Kontainer Kosong** berisi semua produk refillable aktif (tidak lagi terbatas pada produk di keranjang) beserta saldo kontainer pelanggan saat ini; untuk produk refillable di keranjang jumlahnya mengikuti jumlah terjual sampai diubah manual. Bila keranjang kosong, Langkah 3 menjadi konfirmasi **Pengembalian Kontainer** tanpa pembayaran yang memanggil endpoint baru `POST /api/container-returns`; server mencatat per produk satu `ContainerLoans` (kuantitas negatif, tanpa transaksi) dan satu `StockMovements` `receive`/`empty` di lokasi staf, ditautkan lewat `container_loan_id` dan berbagi satu `batch_id`. Pengembalian tampil sebagai kartu di daftar transaksi (`GET /api/container-returns?date=`) dan hanya owner yang dapat membatalkannya (pembalikan batch FR-STK-017). Peringatan lunak (tidak memblokir) bila pengembalian melebihi pinjaman. **Penjualan tanpa pelanggan** kini mencatat kontainer kosong yang diterima sebagai stok kosong tanpa pinjaman kontainer. **Riwayat Kontainer** per pelanggan (saldo awal dan akhir, setiap pinjaman/pengembalian dengan staf, lokasi, dan saldo berjalan) ditambahkan ke modal Pergerakan Stok lewat `GET /api/customers/{id}/container-history`. `GET /api/customers/{id}/container-loans` dibuka untuk semua staf dan kini mengecualikan pinjaman yang dibatalkan. Perbaikan konsistensi: Riwayat stok menampilkan nama pelanggan pada pergerakan kontainer dan menambah `transaction_id`; pergerakan yang terkait transaksi tidak dapat dibatalkan dari Riwayat; pinjaman tertaut ditandai dibatalkan di dalam transaksi DB yang sama; detail transaksi menampilkan kontainer kosong yang diterima (dari pergerakan stok, bukan baris kompensasi); pembatalan transaksi membalik kontainer kosong dari pergerakannya; Pergerakan Stok per pelanggan menghitung pengembalian tanpa penjualan sebagai Dikembalikan. Aturan validasi baru VAL-CON-006–011 dan VAL-TXN-011. Frontend: toggle dan panel kontainer di `TransactionsPage`, kartu pengembalian, bagian Riwayat Kontainer di `CustomerStockMovementModal`, metode `containerLoanService.createReturn()` / `listReturns()`, `customerService.getContainerLoans()` / `getContainerHistory()`, serta mock `stockService.reverseMovement()`. Tanpa migrasi dan tanpa perubahan skema. |
 | 5.16 | October 10, 2026 | — | FR-CST-012 baru — **Penyesuaian Harga Khusus Massal** dan rilis aplikasi **1.2.0**. Owner dapat menaikkan/menurunkan harga khusus satu produk untuk banyak pelanggan sekaligus dengan **nominal tetap ±** (mis. +Rp 1.500), tanpa mengedit harga khusus pelanggan satu per satu. Dua titik masuk: (1) setelah owner menyimpan **harga dasar** yang berubah pada halaman Produk, modal penyesuaian terbuka otomatis dengan produk terkunci dan nominal terisi selisih harga (baru − lama) — owner dapat menerapkan atau melewatinya (perubahan harga dasar tetap tersimpan); (2) tombol **"Sesuaikan Harga Khusus"** (owner-only) pada halaman Pelanggan membuka modal yang sama dengan dropdown produk dan field nominal. Modal menampilkan pratinjau setiap pelanggan **aktif** yang memiliki harga khusus untuk produk tersebut (harga lama → baru) dengan checkbox (default semua tercentang); baris yang hasilnya ≤ 0 ditandai. Penerapan bersifat **atomik** (semua atau tidak sama sekali). Endpoint baru (owner-only): `GET /api/customers/pricing?product_id=` dan `POST /api/customers/pricing/bulk-adjust`. Aturan validasi baru VAL-CST-005–007. Transaksi historis tidak terpengaruh (harga di-snapshot). Frontend: komponen `BulkPricingAdjustModal`, metode `customerService.getPricingByProduct()` dan `customerService.bulkAdjustPricing()` beserta mock-nya. Tanpa migrasi dan tanpa perubahan skema. |
@@ -117,6 +119,7 @@ Build identity is tracked separately from the App Version. CI builds append the 
 
 | App Version | Spec Version | Date | Scope |
 |---|---|---|---|
+| 1.3.1 | 5.19 | December 16, 2026 | Security patch — frontend dependency updates (`vite` 8.4.4 and transitive packages); no functional change |
 | 1.3.0 | 5.17 | December 11, 2026 | Empty containers without a sale & container history (FR-CON-008–011) — kurir/kasir record container returns from the transaction overlay, anonymous sales record empty stock, per-customer container history |
 | 1.2.0 | 5.16 | October 10, 2026 | Bulk custom pricing adjustment (FR-CST-012) — apply a fixed ± amount to every selected customer's custom price for one product |
 | 1.1.0 | 5.14 | September 21, 2026 | Daily Settlement / Tutup Kas (FR-STL-001–012) — per-user daily close with owner approval, two gates, Selisih Kas, payment attribution |
@@ -1111,7 +1114,7 @@ The **Kontainer** tab in `StockPage` (owner only) provides a search input above 
 
 ---
 
-**FR-CON-008 — Pengembalian Kontainer Kosong tanpa Penjualan**
+**FR-CON-008 — Pengembalian/Peminjaman Kontainer Kosong tanpa Penjualan**
 
 Kurir, kasir, dan owner dapat mencatat kontainer kosong yang diserahkan pelanggan **tanpa membeli apa pun**, melalui overlay **Transaksi Baru** yang sama (FR-TXN-001).
 
@@ -1397,6 +1400,7 @@ The dashboard shall include a **"Kontainer Pelanggan"** section positioned immed
 | **Container Loans** — View summary (Dashboard section, FR-DSH-014) | ✅ | ✅ | ✅ |
 | **Container Loans** — Return during transaction | ✅ | ✅ | ✅ |
 | **Expenses** — Manage (Arus Kas page, FR-CSH-006) | ✅ | ❌ | ❌ |
+| **Expenses** — Record / edit / delete own (Tutup Kas page, FR-STL-014; limited categories and dates) | ✅ (via Arus Kas) | ✅ | ✅ |
 | **Dashboard** | ✅ (full view) | ✅ (user-scoped, owner-only sections hidden) | ✅ (user-scoped, owner-only sections hidden) |
 
 ---
@@ -1639,12 +1643,12 @@ Owner dapat mencatat pengeluaran operasional dengan deskripsi bebas — mis. ben
 - Entri difilter berdasarkan **tanggal bisnis** (`expense_date`), bukan `created_at`, sehingga pengeluaran yang dicatat mundur tetap muncul pada hari yang benar. Timestamp entri memakai tanggal bisnis tersebut dengan jam pencatatan (WIB) agar pengurutan, pengelompokan harian, dan ekspor tetap konsisten.
 - Setelah menyimpan pengeluaran dengan tanggal berbeda dari filter aktif, filter tanggal halaman otomatis berpindah ke tanggal tersebut agar baris baru langsung terlihat.
 - Pengeluaran tidak mengubah jumlah kartu ringkasan (tetap 4 kartu) dan tidak menambah field pada `CashFlowSummary`.
-- Akses: **owner only** (sama dengan seluruh halaman Arus Kas).
+- Akses: halaman Arus Kas tetap **owner only**. Sejak FR-STL-014, kurir dan kasir dapat mencatat, mengubah, dan menghapus pengeluaran **miliknya sendiri** dari halaman Tutup Kas (`/settlement`) dengan kategori dan tanggal terbatas; owner dapat mengubah atau menghapus pengeluaran siapa pun dari Arus Kas.
 
 *Perbedaan tanggal dengan sumber lain:* seluruh sumber arus kas lain (transaksi, pembayaran hutang, pembelian stok) difilter dengan `created_at`, sedangkan pengeluaran difilter dengan `expense_date`. Bila `start_date` + `end_date` dikirim, pengeluaran disaring dengan `expense_date BETWEEN start_date AND end_date`.
 
-*Endpoint (owner only):*
-- `GET /api/expenses?date=YYYY-MM-DD` — daftar pengeluaran pada tanggal bisnis tersebut (default: hari ini WIB)
+*Endpoint (semua peran; kurir/kasir dibatasi sesuai FR-STL-014):*
+- `GET /api/expenses?date=YYYY-MM-DD&user_id=` — daftar pengeluaran pada tanggal bisnis tersebut (default: hari ini WIB). Kurir/kasir hanya menerima pengeluarannya sendiri; `user_id` hanya berlaku untuk owner
 - `POST /api/expenses` — body: `{ category, description, amount, expense_date }`
 - `PUT /api/expenses/{id}` — body sama dengan `POST`; `404` bila id tidak ditemukan
 - `DELETE /api/expenses/{id}` — mengembalikan `204 No Content`; `404` bila id tidak ditemukan
@@ -1752,7 +1756,42 @@ Owner dapat membuka detail sebuah settlement dari tombol **Detail** pada barisny
 Aksi **Setujui** tersedia di dalam modal; **Tolak**, **Buka Kembali**, dan **Selisih Kas** menutup modal detail
 lalu membuka modal alasan yang sudah ada (modal tidak bertingkat). Setelah aksi berhasil, modal detail memuat ulang
 datanya sehingga snapshot dan jejak audit terbaru langsung terlihat. Hanya owner yang melihat tombol **Detail**;
-pengguna biasa hanya melihat riwayatnya sendiri tanpa aksi peninjauan.
+pengguna biasa hanya melihat riwayatnya sendiri tanpa aksi peninjauan. Sejak FR-STL-014, modal detail juga
+menampilkan daftar pengeluaran pengguna pada tanggal tersebut (kategori, deskripsi, jumlah, beserta totalnya).
+
+**FR-STL-014 — Pengeluaran kurir/kasir pada Tutup Kas**
+Kurir dan kasir dapat mencatat pengeluaran operasional yang mereka bayar sendiri dari kas yang dibawa (mis. bensin
+di jalan, tutup galon, keperluan kebersihan) langsung dari halaman `/settlement`, memakai tabel dan endpoint
+`/api/expenses` yang sama dengan FR-CSH-006. Pengeluaran tersebut mengurangi **Kas yang seharusnya ada** pada
+settlement hari itu (FR-STL-004) dan otomatis tampil di Arus Kas owner sebagai entri `cash_out` kategori
+`operational_expense` dengan nama pencatatnya.
+
+*Tampilan (hanya kurir dan kasir; owner tetap mencatat pengeluaran dari Arus Kas):*
+- Blok **Pengeluaran** di dalam kartu ringkasan, di bawah daftar angka ringkasan, berisi daftar pengeluaran pengguna
+  pada tanggal ringkasan (label kategori, deskripsi, jumlah) beserta totalnya, atau teks `"Belum ada pengeluaran."`.
+- Tombol **"+ Catat Pengeluaran"** membuka modal untuk **satu** pengeluaran (Kategori, Deskripsi, Jumlah). Bila ada
+  lebih dari satu pengeluaran, modal dibuka lagi untuk masing-masing; tidak ada input massal. Tanggal tidak dapat
+  dipilih: selalu tanggal ringkasan yang sedang tampil, dan ditampilkan sebagai keterangan di dalam modal.
+- Setiap baris memiliki aksi ikon **Ubah** (modal yang sama, terisi nilai saat ini) dan **Hapus** (dialog konfirmasi
+  `"Hapus Pengeluaran"` yang menyebut deskripsi + jumlah) selama hari tersebut belum `approved`. Setelah disetujui,
+  daftar hanya dapat dibaca dan tombol tambah disembunyikan.
+- Tombol tambah dinonaktifkan selama pengguna terkena Gerbang A; ubah dan hapus tetap tersedia.
+- Setelah setiap simpan, ubah, atau hapus, ringkasan dimuat ulang dan isian **Kas fisik yang dihitung** di-reset ke
+  kas yang seharusnya ada yang baru.
+
+*Aturan (ditegakkan di service, bukan hanya di UI):*
+- **Kategori terbatas:** kurir/kasir hanya dapat memakai `fuel` (Bensin), `gallon_cap` (Tutup Galon), `cleaning`
+  (Kebersihan), dan `other` (Lainnya). `dues`, `electricity`, dan `salary` tetap khusus owner.
+- **Milik sendiri:** kurir/kasir hanya melihat, mengubah, dan menghapus pengeluaran yang mereka catat sendiri.
+- **Tanggal:** kurir/kasir hanya dapat mencatat pengeluaran untuk **hari ini** (tunduk pada Gerbang A), atau untuk
+  hari kerja sebelumnya miliknya yang sudah memiliki baris settlement dan belum `approved` (jalur perbaikan, tidak
+  terkena Gerbang A). Mencatat mundur ke tanggal tanpa baris settlement ditolak agar tidak membuat hari tertunda
+  baru. Mengubah pengeluaran tanpa memindahkan tanggalnya juga tidak terkena Gerbang A.
+- **Gerbang B** berlaku seperti biasa: pengeluaran pada hari `approved` tidak dapat dibuat, diubah, atau dihapus.
+- Hari berstatus `submitted` tetap dapat diubah. Kas yang seharusnya ada ikut berubah, sehingga pengguna perlu
+  mengajukan ulang.
+- Perilaku owner tidak berubah: semua kategori, tanggal mana pun yang belum `approved`, serta ubah/hapus pengeluaran
+  siapa pun dari Arus Kas.
 
 ### 21.2 Matriks Izin
 
@@ -1764,6 +1803,7 @@ pengguna biasa hanya melihat riwayatnya sendiri tanpa aksi peninjauan.
 | Setujui / tolak / buka kembali | ✅ | ❌ | ❌ |
 | Catat Selisih Kas | ✅ | ❌ | ❌ |
 | Tambah pembayaran pada transaksi sendiri | ✅ | ✅ | ✅ |
+| Catat / ubah / hapus pengeluaran sendiri (FR-STL-014) | ✅ (Arus Kas) | ✅ | ✅ |
 
 ### 21.3 Validasi
 
@@ -1776,6 +1816,9 @@ pengguna biasa hanya melihat riwayatnya sendiri tanpa aksi peninjauan.
 | VAL-STL-005 | `amount` (Selisih Kas) | Wajib, tidak boleh 0 | `"Jumlah selisih kas tidak boleh nol."` |
 | VAL-STL-006 | Tambah pembayaran | Kurir/kasir hanya untuk transaksinya sendiri | `"Anda hanya dapat mencatat pembayaran untuk transaksi Anda sendiri."` |
 | VAL-STL-007 | Edit transaksi | Hanya transaksi sendiri (kecuali owner); tidak untuk hari `approved` | `"Anda hanya dapat mengubah transaksi Anda sendiri."` |
+| VAL-STL-008 | Ubah / hapus pengeluaran | Kurir/kasir hanya untuk pengeluarannya sendiri | `"Anda hanya dapat mengubah atau menghapus pengeluaran Anda sendiri."` |
+| VAL-STL-009 | `category` (pengeluaran kurir/kasir) | Hanya `fuel`, `gallon_cap`, `cleaning`, `other` | `"Kategori pengeluaran ini hanya dapat dicatat oleh owner."` |
+| VAL-STL-010 | `expense_date` (pengeluaran kurir/kasir) | Hari ini, atau hari kerja sebelumnya yang memiliki settlement belum `approved` | `"Pengeluaran hanya dapat dicatat untuk hari ini atau hari kerja yang settlement-nya belum disetujui."` |
 
 ### 21.4 Notifikasi
 

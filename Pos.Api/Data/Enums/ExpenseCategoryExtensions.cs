@@ -30,6 +30,20 @@ public static class ExpenseCategoryExtensions
         [ExpenseCategory.Other] = "Lainnya",
     };
 
+    /// <summary>
+    /// What a kurir/kasir may record from the Tutup Kas page (FR-STL-014): out-of-pocket costs on the road or at
+    /// the counter. Dues, electricity and salary stay owner-only.
+    /// </summary>
+    private static readonly HashSet<ExpenseCategory> StaffCategories =
+    [
+        ExpenseCategory.Fuel,
+        ExpenseCategory.GallonCap,
+        ExpenseCategory.Cleaning,
+        ExpenseCategory.Other,
+    ];
+
+    public static bool IsAllowedForStaff(this ExpenseCategory category) => StaffCategories.Contains(category);
+
     /// <summary>Parses an API value (e.g. "gallon_cap"); returns false when the value is unknown.</summary>
     public static bool TryParseApiValue(string? apiValue, out ExpenseCategory category)
     {

@@ -391,8 +391,12 @@ GET    /api/cash-flow               -- owner only; ?date=YYYY-MM-DD (optional, d
                                    -- }
                                    -- CashFlowEntry: { id, flow_type, category, amount, description, reference_id?, created_by_name, created_at }
 
-# Operational expenses (owner only — FR-CSH-006)
+# Operational expenses (FR-CSH-006) — AllStaff; scoping in ExpenseService
+#   owner: every expense, every category, any non-approved date (Arus Kas)
+#   kurir/kasir: own expenses only, from the Tutup Kas page (FR-STL-014); categories fuel | gallon_cap | cleaning | other;
+#                expense_date = today (Gate A applies) or an earlier day that already has an unapproved settlement row
 GET    /api/expenses                -- ?date=YYYY-MM-DD (optional, defaults to today WIB); filtered by expense_date
+                                   -- ?user_id= (owner only) narrows to one recorder; kurir/kasir always get their own
 POST   /api/expenses                -- body: { category, description, amount, expense_date }
                                    -- category: fuel | dues | electricity | gallon_cap | cleaning | salary | other
                                    -- validation: category required + allow-listed; description required, max 255;
@@ -449,6 +453,11 @@ Endpoint baru: `GET /api/settlements/status` · `GET /api/settlements/preview` �
 
 Konfigurasi: `Settlement:EnforcementStartDate` (tanggal kerja paling awal yang ditegakkan).
 
+Pengeluaran kurir/kasir (FR-STL-014): `POST /api/expenses` terbuka untuk semua peran. `DayTotalsCalculator` sudah
+menghitung pengeluaran per `created_by` + `expense_date` sebagai kas keluar, sehingga tidak ada tabel baru.
+`ExpenseService` menerapkan aturan kurir/kasir: kategori terbatas, hanya milik sendiri, dan tanggal hari ini (Gerbang A)
+atau hari sebelumnya yang sudah memiliki baris settlement belum `approved` (jalur perbaikan, tanpa Gerbang A).
+
 ## 6. Frontend Structure```
 src/
 ├── assets/                  -- images, fonts
@@ -485,7 +494,7 @@ src/
 │   ├── stockService.js
 │   ├── transactionService.js
 │   ├── cashFlowService.ts   -- GET /api/cash-flow; aggregates tx/debt payments/stock movements/expenses for a date
-│   ├── expenseService.ts    -- GET/POST/PUT/DELETE /api/expenses (owner only; FR-CSH-006)
+│   ├── expenseService.ts    -- GET/POST/PUT/DELETE /api/expenses (owner: all, FR-CSH-006; kurir/kasir: own only, FR-STL-014)
 │   ├── customerService.js
 │   ├── debtService.js
 │   └── containerLoanService.js
